@@ -1,8 +1,8 @@
-# Aura Cafe
+# Spoteafe
 
 **Integrated e-commerce, point-of-sale and inventory management system**
 
-Aura Cafe is a unified cafe commerce and operations platform that connects a customer-facing online storefront with staff order processing, ingredient-level inventory, recipe management, supplier replenishment and operational analytics.
+Spoteafe is a unified cafe commerce and operations platform that connects a customer-facing online storefront with staff order processing, ingredient-level inventory, recipe management, supplier replenishment and operational analytics.
 
 Developed as a WS102 academic project, it demonstrates how retail transactions can drive inventory movements and supplier workflows in a connected information system rather than a collection of independent management screens.
 
@@ -137,7 +137,7 @@ guidelines/                    UI implementation guidelines
 
 ## Scope and production readiness
 
-Aura Cafe is an academic retail operations prototype. The README describes functionality present in the repository, not a fresh live deployment or end-to-end acceptance run.
+Spoteafe is an academic retail operations prototype. The README describes functionality present in the repository, not a fresh live deployment or end-to-end acceptance run.
 
 The checked-in schema includes demo-oriented anonymous order and supplier policies, including broad write permissions. These are unsuitable for public production use without tighter ownership and role policies. The Express administrative endpoints use shared-key protection with an optional development bypass; production deployment requires stronger identity-based authorization and restricted network access. Inventory validation and lifecycle safeguards also require further testing and hardening.
 
