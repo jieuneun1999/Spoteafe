@@ -121,7 +121,7 @@ const buildReceiptImageDataUrl = (receipt: Receipt) => {
       </defs>
       <rect width="360" height="${h}" rx="14" fill="#FFFFFF" stroke="#E5E1DB" />
 
-      <text x="180" y="34" text-anchor="middle" font-size="21" font-family="Georgia, serif" font-weight="700" fill="#1F1F1F">Aura Cafe</text>
+      <text x="180" y="34" text-anchor="middle" font-size="21" font-family="Georgia, serif" font-weight="700" fill="#1F1F1F">Spoteafe</text>
       <text x="180" y="49" text-anchor="middle" font-size="9.5" font-family="Arial, sans-serif" fill="#757575">Freshly brewed, made with care</text>
 
       <line x1="18" y1="60" x2="342" y2="60" stroke="#E6E1DA" stroke-width="1" />
@@ -153,7 +153,7 @@ const buildReceiptImageDataUrl = (receipt: Receipt) => {
       ${paymentRows}
       
       <line x1="18" y1="${footerY - 4}" x2="342" y2="${footerY - 4}" stroke="#E6E1DA" stroke-width="1" />
-      <text x="180" y="${footerY + 10}" text-anchor="middle" font-size="10.5" font-family="Arial, sans-serif" font-weight="700" fill="#1F1F1F">Thank you for choosing Aura Cafe</text>
+      <text x="180" y="${footerY + 10}" text-anchor="middle" font-size="10.5" font-family="Arial, sans-serif" font-weight="700" fill="#1F1F1F">Thank you for choosing Spoteafe</text>
       <text x="180" y="${footerY + 24}" text-anchor="middle" font-size="9" font-family="Arial, sans-serif" fill="#757575">Please come again</text>
     </svg>
   `;

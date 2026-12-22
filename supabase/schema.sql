@@ -1,4 +1,4 @@
--- Aura Cafe Supabase schema for online demo
+-- Spoteafe Supabase schema for online demo
 -- Run this in Supabase SQL Editor.
 
 create extension if not exists pgcrypto;

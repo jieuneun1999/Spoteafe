@@ -708,7 +708,7 @@ const printReceiptDocument = (receipt: Receipt) => {
       <body style="margin:0;padding:12px;background:#f5f1ea;font-family:Arial,sans-serif;color:#1f1f1f;display:flex;justify-content:center;">
         <div style="width:100%;max-width:320px;background:#fffdf9;border:1px solid #e6e1da;box-shadow:0 8px 22px rgba(31,31,31,0.08);padding:14px 12px;">
           <div style="text-align:center;margin-bottom:8px;">
-            <div style="font-family:Georgia,serif;font-size:20px;font-weight:700;line-height:1;color:#1f1f1f;">Aura Cafe</div>
+            <div style="font-family:Georgia,serif;font-size:20px;font-weight:700;line-height:1;color:#1f1f1f;">Spoteafe</div>
             <div style="margin-top:3px;font-size:9px;color:#757575;">Freshly brewed, made with care</div>
           </div>
 
@@ -729,7 +729,7 @@ const printReceiptDocument = (receipt: Receipt) => {
           </div>
 
           <div style="text-align:center;margin-top:10px;padding-top:8px;border-top:1px solid #ece6de;">
-            <div style="font-size:10px;font-weight:700;color:#1f1f1f;">Thank you for choosing Aura Cafe</div>
+            <div style="font-size:10px;font-weight:700;color:#1f1f1f;">Thank you for choosing Spoteafe</div>
             <div style="font-size:9px;color:#757575;margin-top:2px;">Please come again</div>
           </div>
         </div>

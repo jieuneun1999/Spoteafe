@@ -237,7 +237,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
             })()}
           </h2>
           <p className="text-[#4D0E13]/60 text-sm font-medium mt-1">
-            Here's what's happening with Aura Café today.
+            Here's what's happening with Spoteafe today.
           </p>
         </div>
 

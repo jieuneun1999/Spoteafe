@@ -1,4 +1,4 @@
-# Supabase Demo Setup (Aura Cafe)
+# Supabase Demo Setup (Spoteafe)
 
 This setup gives you online data + automatic ingredient deduction when an order is completed.
 

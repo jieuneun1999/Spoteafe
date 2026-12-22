@@ -505,37 +505,6 @@ const createAdminServer = () => {
     }
   });
 
-  // Unprotected test proxy to quickly verify routing during local dev.
-  app.get('/proxy_noauth/supplier_requests', async (req, res) => {
-    if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
-      return res.status(500).json({ error: 'supabase proxy not configured' });
-    }
-    try {
-      const queryString = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
-      const upstreamUrl = `${SUPABASE_URL}/rest/v1/supplier_requests${queryString}`;
-      console.log('[PROXY-TEST] fetching upstream:', upstreamUrl);
-      const upstreamResponse = await fetch(upstreamUrl, {
-        method: 'GET',
-        headers: {
-          apikey: SUPABASE_SERVICE_ROLE_KEY,
-          Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-          'Content-Type': 'application/json',
-        },
-      });
-      const text = await upstreamResponse.text();
-      res.status(upstreamResponse.status);
-      upstreamResponse.headers.forEach((value, key) => {
-        if (['content-type', 'content-range', 'content-location', 'location'].includes(key.toLowerCase())) {
-          res.setHeader(key, value);
-        }
-      });
-      res.send(text);
-    } catch (err) {
-      console.error('proxy_noauth supplier_requests failed:', err?.message ?? err);
-      res.status(500).json({ error: 'failed' });
-    }
-  });
-
   app.post('/supplier_requests/:id/status', requireAdmin, async (req, res) => {
     try {
       const requestId = String(req.params.id ?? '').trim();
