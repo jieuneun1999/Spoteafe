@@ -39,6 +39,30 @@ const trackedTables = [
   'supplier_contacts',
 ] as const;
 
+export type PublicOrderRealtimeChange = {
+  eventType: 'INSERT' | 'UPDATE' | 'DELETE';
+  new: {
+    id?: string;
+    order_number?: string;
+    status?: string;
+    order_type?: 'delivery' | 'pickup';
+    payment_method?: 'cash' | 'gcash';
+    total?: number;
+    estimated_time?: number;
+    created_at?: string;
+  };
+  old: {
+    id?: string;
+    order_number?: string;
+    status?: string;
+    order_type?: 'delivery' | 'pickup';
+    payment_method?: 'cash' | 'gcash';
+    total?: number;
+    estimated_time?: number;
+    created_at?: string;
+  };
+};
+
 export const subscribeDashboardRealtime = (onChanged: () => void): (() => void) => {
   if (!supabase) return () => {};
 
@@ -78,7 +102,9 @@ export const subscribeDashboardRealtime = (onChanged: () => void): (() => void) 
   };
 };
 
-export const subscribePublicOrderRealtime = (onChanged: () => void): (() => void) => {
+export const subscribePublicOrderRealtime = (
+  onChanged: (change?: PublicOrderRealtimeChange) => void
+): (() => void) => {
   if (!supabase) return () => {};
 
   const channelName = `public-orders-${Math.random().toString(36).slice(2, 9)}`;
@@ -91,13 +117,28 @@ export const subscribePublicOrderRealtime = (onChanged: () => void): (() => void
         schema: 'public',
         table: 'orders',
       },
-      () => {
-        onChanged();
+      (payload) => {
+        onChanged({
+          eventType: payload.eventType as 'INSERT' | 'UPDATE' | 'DELETE',
+          new: (payload.new ?? {}) as PublicOrderRealtimeChange['new'],
+          old: (payload.old ?? {}) as PublicOrderRealtimeChange['old'],
+        });
       }
     );
 
-  channel.subscribe();
-  onChanged();
+  void (async () => {
+    await withRealtimeAuth();
+    channel.subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        onChanged();
+      }
+
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        console.error('Public orders realtime channel error');
+        onChanged();
+      }
+    });
+  })();
 
   return () => {
     void supabase.removeChannel(channel);

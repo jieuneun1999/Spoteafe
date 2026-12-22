@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Archive,
@@ -28,12 +28,9 @@ import {
   type PaymentMethod,
   type Product,
   type Receipt,
-  type SyncTrigger,
 } from '../../store';
-import { bootstrapSupabaseDemo, fetchPublicOrderBoard } from '../../lib/supabaseSync';
-import { subscribeDashboardRealtime } from '../../lib/supabaseRealtime';
+import { isBlockedQueueOrder } from '../../utils/orderFilters';
 
-const STORAGE_KEY = 'aura-cafe-storage';
 const MAX_VISIBLE_QUEUE_ORDERS = 3;
 
 type DateFilter = 'today' | 'week' | 'all';
@@ -166,11 +163,15 @@ const buildReceiptImageDataUrl = (receipt: Receipt) => {
 
 function OrderCard({
   order,
+  expanded,
+  onToggleExpanded,
   onAdvance,
   onBack,
   onVoid,
 }: {
   order: Order;
+  expanded: boolean;
+  onToggleExpanded: (orderId: string) => void;
   onAdvance: (order: Order) => void;
   onBack: (order: Order) => void;
   onVoid: (order: Order) => void;
@@ -195,43 +196,40 @@ function OrderCard({
       />
 
       <div className="p-4">
-        <div className="flex items-center justify-between mb-2.5">
-          <div className="flex items-center gap-2">
-            <h4 className="font-serif text-base text-[#4D0E13] font-medium">#{order.orderNumber}</h4>
-            <span
-              className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                order.paymentMethod === 'cash' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
-              }`}
-            >
-              {order.paymentMethod === 'cash' ? 'Cash' : 'E-wallet'}
-            </span>
-            {order.receiptNumber && (
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#EADDD1] text-[#4D0E13]">
-                {order.receiptNumber}
+        <div className="flex items-start justify-between gap-3 mb-2.5">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="font-serif text-base text-[#4D0E13] font-medium">#{order.orderNumber}</h4>
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                  order.paymentMethod === 'cash' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
+                }`}
+              >
+                {order.paymentMethod === 'cash' ? 'Cash' : 'E-wallet'}
               </span>
-            )}
-          </div>
-          <span className="text-[10px] text-[#4D0E13]/40 font-semibold">
-            {new Date(order.createdAt).toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit' })}
-          </span>
-        </div>
-
-        <div className="space-y-1.5 mb-3">
-          {order.items.slice(0, 3).map((item) => (
-            <div key={`${order.id}-${item.cartItemId}`} className="flex justify-between items-center">
-              <p className="text-sm text-[#4D0E13]/70 truncate">
-                {item.quantity}x {item.name}
-              </p>
-              <p className="text-xs font-semibold text-[#4D0E13]/70">{formatPeso(item.price * item.quantity)}</p>
+              {order.receiptNumber && (
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#EADDD1] text-[#4D0E13]">
+                  {order.receiptNumber}
+                </span>
+              )}
             </div>
-          ))}
-          {order.items.length > 3 && (
-            <p className="text-[11px] text-[#4D0E13]/45">+{order.items.length - 3} more item(s)</p>
-          )}
+            <p className="mt-1 text-[10px] text-[#4D0E13]/40 font-semibold">
+              {new Date(order.createdAt).toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit' })}
+            </p>
+          </div>
+
+          <button
+            onClick={() => onToggleExpanded(order.id)}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-full border border-[#D8C4AC]/50 bg-white/80 px-2.5 py-1 text-[10px] font-bold text-[#4D0E13] hover:bg-[#F5EFE6]"
+            aria-expanded={expanded}
+            aria-label={expanded ? `Hide order ${order.orderNumber}` : `View order ${order.orderNumber}`}
+          >
+            {expanded ? 'Hide' : 'View'} order
+          </button>
         </div>
 
-        <div className="flex items-center justify-between pt-2 border-t border-[#D8C4AC]/25">
-          <span className="font-serif text-base text-[#4D0E13]">{formatPeso(order.total)}</span>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-2 border-t border-[#D8C4AC]/25">
+          <span className="font-serif text-base text-[#4D0E13] tabular-nums whitespace-nowrap">{formatPeso(order.total)}</span>
           <div className="flex flex-wrap items-center gap-1.5">
             {showBack && (
               <button
@@ -273,6 +271,38 @@ function OrderCard({
             </button>
           </div>
         </div>
+
+        <AnimatePresence initial={false}>
+          {expanded && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.22, ease: 'easeOut' }}
+              className="overflow-hidden"
+            >
+              <div className="mt-3 rounded-2xl border border-[#D8C4AC]/25 bg-[#FFF8F0]/70 p-3">
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {order.items.map((item) => (
+                    <div key={`${order.id}-${item.cartItemId}`} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 items-start">
+                      <p className="min-w-0 text-sm text-[#4D0E13]/80 leading-snug break-words">
+                        {item.quantity}x {item.name}
+                      </p>
+                      <p className="text-sm font-semibold text-[#4D0E13]/85 tabular-nums whitespace-nowrap text-right">
+                        {formatPeso(item.price * item.quantity)}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-3 pt-3 border-t border-[#D8C4AC]/30 flex items-center justify-between gap-3">
+                  <span className="font-serif text-base text-[#4D0E13]">Order total</span>
+                  <span className="font-serif text-base text-[#4D0E13] tabular-nums whitespace-nowrap">{formatPeso(order.total)}</span>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </div>
   );
@@ -288,7 +318,6 @@ export function OrdersView() {
   const deleteOrder = useAppStore((state) => state.deleteOrder);
   const createOrderFromItems = useAppStore((state) => state.createOrderFromItems);
   const approvePendingOrder = useAppStore((state) => state.approvePendingOrder);
-  const hydrateRemoteData = useAppStore((state) => state.hydrateRemoteData);
 
   const [filter, setFilter] = useState<'all' | 'delivery' | 'pickup'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
@@ -305,7 +334,7 @@ export function OrdersView() {
   const [armApproval, setArmApproval] = useState(false);
 
   const [receiptPreview, setReceiptPreview] = useState<{ receipt: Receipt; imageDataUrl: string } | null>(null);
-  const latestOrdersRef = useRef<Order[]>(orders);
+  const [expandedOrders, setExpandedOrders] = useState<Record<string, boolean>>({});
   const [confirmDialog, setConfirmDialog] = useState<{
     open: boolean;
     title: string;
@@ -318,107 +347,7 @@ export function OrdersView() {
     onConfirm: null,
   });
 
-  useEffect(() => {
-    latestOrdersRef.current = orders;
-  }, [orders]);
-
-  // Realtime subscription for order changes
-  useEffect(() => {
-    let active = true;
-    let debounceTimer: number | null = null;
-    let pollTimer: number | null = null;
-    let requestSequence = 0;
-
-    const syncDashboardSnapshot = async (source: SyncTrigger = 'initial') => {
-      const requestId = ++requestSequence;
-      const snapshot = await bootstrapSupabaseDemo().catch(() => null);
-      if (!active || requestId !== requestSequence) return;
-
-      if (snapshot) {
-        hydrateRemoteData({
-          orders: snapshot.orders,
-          receipts: snapshot.receipts,
-          inventory: snapshot.inventory,
-          inventoryAdjustments: snapshot.inventoryAdjustments,
-          wasteLogs: snapshot.wasteLogs,
-        }, { source });
-        return;
-      }
-
-      // Fallback: still refresh order queue from public order board to avoid stale pending list.
-      const publicOrders = await fetchPublicOrderBoard().catch(() => null);
-      if (!publicOrders || !active || requestId !== requestSequence) return;
-
-      const existingById = new Map(latestOrdersRef.current.map((order) => [order.id, order]));
-      const mergedOrders = publicOrders.map((entry) => {
-        const existing = existingById.get(entry.id);
-        if (existing) {
-          return {
-            ...existing,
-            status: entry.status,
-            total: entry.total,
-            estimatedTime: entry.estimatedTime,
-            createdAt: entry.createdAt,
-            orderType: entry.orderType,
-            paymentMethod: entry.paymentMethod,
-          };
-        }
-
-        return {
-          id: entry.id,
-          orderNumber: entry.orderNumber,
-          status: entry.status,
-          items: [],
-          total: entry.total,
-          createdAt: entry.createdAt,
-          estimatedTime: entry.estimatedTime,
-          orderType: entry.orderType,
-          paymentMethod: entry.paymentMethod,
-        };
-      });
-
-      hydrateRemoteData({ orders: mergedOrders }, { source });
-    };
-
-    const scheduleSync = (source: SyncTrigger) => {
-      if (!active) return;
-      if (debounceTimer) {
-        window.clearTimeout(debounceTimer);
-      }
-      debounceTimer = window.setTimeout(() => {
-        void syncDashboardSnapshot(source);
-      }, source === 'realtime' ? 220 : 160);
-    };
-
-    const unsubscribe = subscribeDashboardRealtime(() => {
-      if (active) {
-        scheduleSync('realtime');
-      }
-    });
-
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== STORAGE_KEY) return;
-      scheduleSync('storage');
-    };
-
-    void syncDashboardSnapshot('initial');
-    pollTimer = window.setInterval(() => {
-      scheduleSync('interval');
-    }, 15000);
-    window.addEventListener('storage', onStorage);
-
-    return () => {
-      active = false;
-      if (debounceTimer) {
-        window.clearTimeout(debounceTimer);
-      }
-      if (pollTimer) {
-        window.clearInterval(pollTimer);
-      }
-      window.removeEventListener('storage', onStorage);
-      unsubscribe();
-    };
-  }, [hydrateRemoteData]);
+  const visibleOrders = useMemo(() => orders.filter((order) => !isBlockedQueueOrder(order)), [orders]);
 
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
@@ -434,7 +363,7 @@ export function OrdersView() {
   }, []);
 
   const filteredOrders = useMemo(() => {
-    let result = filter === 'all' ? orders : orders.filter((order) => order.orderType === filter);
+    let result = filter === 'all' ? visibleOrders : visibleOrders.filter((order) => order.orderType === filter);
 
     if (statusFilter !== 'all') {
       result = result.filter((order) => order.status === statusFilter);
@@ -454,7 +383,7 @@ export function OrdersView() {
     }
 
     return result;
-  }, [dateFilter, deferredSearchQuery, filter, orders, statusFilter]);
+  }, [dateFilter, deferredSearchQuery, filter, statusFilter, visibleOrders]);
 
   const orderBuckets = useMemo(() => ({
     pending: filteredOrders.filter((order) => order.status === 'pending'),
@@ -471,7 +400,7 @@ export function OrdersView() {
     () => orderBuckets.completed.filter((order) => clearedOrderIds.includes(order.id)),
     [clearedOrderIds, orderBuckets.completed]
   );
-  const pendingCount = useMemo(() => orders.filter((order) => order.status === 'pending').length, [orders]);
+  const pendingCount = useMemo(() => visibleOrders.filter((order) => order.status === 'pending').length, [visibleOrders]);
 
   const draftTotal = useMemo(
     () => draftLines.reduce((sum, line) => sum + line.product.price * line.quantity, 0),
@@ -637,6 +566,13 @@ export function OrdersView() {
     popup.document.close();
     popup.focus();
     popup.print();
+  };
+
+  const toggleExpandedOrder = (orderId: string) => {
+    setExpandedOrders((prev) => ({
+      ...prev,
+      [orderId]: !prev[orderId],
+    }));
   };
 
   return (
@@ -884,12 +820,13 @@ export function OrdersView() {
         </div>
       ) : (
         <div className="flex flex-col gap-5 flex-1 min-h-0">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 min-h-0">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 min-h-0">
             {COLUMNS.map((col) => {
               const colOrders = visibleOrdersByStatus[col.id];
-              const shouldCapColumn = col.id === 'pending' || col.id === 'preparing' || col.id === 'ready';
+              const shouldCapColumn = col.id === 'pending' || col.id === 'preparing' || col.id === 'ready' || col.id === 'completed';
               const visibleOrders = shouldCapColumn ? colOrders.slice(0, MAX_VISIBLE_QUEUE_ORDERS) : colOrders;
               const hiddenCount = shouldCapColumn ? Math.max(0, colOrders.length - visibleOrders.length) : 0;
+              const hiddenLabel = col.id === 'completed' ? 'completed orders' : 'orders in queue';
 
               return (
                 <div key={col.id} className="flex flex-col gap-3">
@@ -930,13 +867,21 @@ export function OrdersView() {
                       </motion.div>
                     ) : (
                       visibleOrders.map((order) => (
-                        <OrderCard key={order.id} order={order} onAdvance={handleAdvance} onBack={handleBack} onVoid={handleVoid} />
+                        <OrderCard
+                          key={order.id}
+                          order={order}
+                          expanded={Boolean(expandedOrders[order.id])}
+                          onToggleExpanded={toggleExpandedOrder}
+                          onAdvance={handleAdvance}
+                          onBack={handleBack}
+                          onVoid={handleVoid}
+                        />
                       ))
                     )}
 
                     {hiddenCount > 0 && (
                       <div className="rounded-xl border border-dashed border-[#D8C4AC]/45 bg-white/55 px-3 py-2 text-center">
-                        <p className="text-[11px] font-semibold text-[#4D0E13]/60">... +{hiddenCount} more in queue</p>
+                        <p className="text-[11px] font-semibold text-[#4D0E13]/60">... +{hiddenCount} more {hiddenLabel}</p>
                       </div>
                     )}
                   </div>

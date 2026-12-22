@@ -824,18 +824,37 @@ set search_path = public
 as $$
 declare
   v_order_id text := p_order_id;
+  v_existing_order_id text;
   v_item jsonb;
 begin
-  insert into orders (id, order_number, order_type, payment_method, total, estimated_time)
-  values (p_order_id, p_order_number, p_order_type, p_payment_method, round(p_total, 2), p_estimated_time)
-  on conflict (id) do update set
-    order_number = excluded.order_number,
-    order_type = excluded.order_type,
-    payment_method = excluded.payment_method,
-    total = round(excluded.total, 2),
-    estimated_time = excluded.estimated_time,
-    updated_at = now()
-  returning id into v_order_id;
+  -- Check if an order with this order_number already exists (handle retry case)
+  select id into v_existing_order_id from orders where order_number = p_order_number limit 1;
+  
+  if v_existing_order_id is not null then
+    -- Order already exists, update it and use existing ID
+    v_order_id := v_existing_order_id;
+    update orders set
+      order_type = p_order_type,
+      payment_method = p_payment_method,
+      total = round(p_total, 2),
+      estimated_time = p_estimated_time,
+      updated_at = now()
+    where id = v_order_id;
+  else
+    -- New order, try to insert
+    insert into orders (id, order_number, order_type, payment_method, total, estimated_time)
+    values (p_order_id, p_order_number, p_order_type, p_payment_method, round(p_total, 2), p_estimated_time)
+    on conflict (id) do update set
+      order_type = excluded.order_type,
+      payment_method = excluded.payment_method,
+      total = round(excluded.total, 2),
+      estimated_time = excluded.estimated_time,
+      updated_at = now()
+    returning id into v_order_id;
+  end if;
+
+  -- Delete any existing order_items for this order to avoid duplicates on retry
+  delete from order_items where order_id = v_order_id;
 
   for v_item in select * from jsonb_array_elements(p_items)
   loop
@@ -1246,16 +1265,22 @@ alter table payment_reconciliation_reports enable row level security;
 alter table refund_audit_logs enable row level security;
 alter table profiles enable row level security;
 
--- Profiles RLS: users can read their own profile; admins can read all via BYPASS (via service-role in RPC)
+-- Profiles RLS: users can read their own profile; anon/all can read for demo
 drop policy if exists read_own_profile on profiles;
 create policy read_own_profile on profiles for select to authenticated using (auth.uid() = id);
+
+-- Allow anon and authenticated users to read profiles (demo mode)
+drop policy if exists read_profiles_public on profiles;
+create policy read_profiles_public on profiles for select to anon using (true);
+
+drop policy if exists read_profiles_authenticated on profiles;
+create policy read_profiles_authenticated on profiles for select to authenticated using (true);
 
 drop policy if exists write_own_profile on profiles;
 create policy write_own_profile on profiles for update to authenticated using (auth.uid() = id);
 
--- Admin-only read policy (admins need explicit policy to read others' profiles)
+-- Admin-only read policy - removed to allow anon access in demo
 drop policy if exists read_all_profiles_admin on profiles;
-create policy read_all_profiles_admin on profiles for select to authenticated using (false);
 
 -- Unit factors: all authenticated can read
 drop policy if exists read_unit_factors on unit_factors;

@@ -5,6 +5,7 @@ import { Cart } from './Cart';
 import { ShoppingBag, Coffee, LogIn, User, LayoutDashboard, Home } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { signOutOfSupabase } from '../lib/supabaseAuth';
+import logoImg from '../../imports/logo.png';
 
 export function Layout() {
   const { cart, setCartOpen, isAuthenticated, userRole } = useAppStore();
@@ -37,13 +38,16 @@ export function Layout() {
       <div className="absolute blur-[60px] -z-10 opacity-60 bg-[#C8A49F]/30 w-[50vw] h-[50vw] rounded-full bottom-[-10%] right-[-10%]" />
 
       {/* Desktop Navigation */}
-      <header className={`fixed top-0 w-full z-30 transition-all duration-300 hidden md:block ${scrolled ? 'py-2' : 'py-6'}`}>
+      <header className={`fixed top-0 w-full z-30 transition-all duration-300 hidden md:block ${scrolled ? 'py-2' : 'py-4'}`}>
         <div className="container mx-auto px-6">
           <nav className={`grid grid-cols-3 items-center px-8 py-4 rounded-3xl transition-all duration-300 ${scrolled ? 'bg-white/50 backdrop-blur-xl border border-white/30 shadow-lg shadow-[#D8C4AC]/30' : 'bg-transparent'}`}>
             {/* Logo - Left */}
-            <div className="flex items-center">
-              <NavLink to="/" className="text-2xl font-serif text-[#4D0E13] font-bold tracking-tight">
-                Aura <span className="font-light italic text-[#C8A49F]">Café</span>
+            <div className="flex items-center min-w-[220px]">
+              <NavLink to="/" className="flex items-center gap-0.5">
+                <img src={logoImg} alt="Spoteafe Logo" className="h-10 w-auto object-contain" />
+                <span style={{ fontFamily: 'Montserrat', fontWeight: 600, fontSize: '1.25rem', color: '#2D1B13', letterSpacing: '-0.01em' }}>
+                  poteafé
+                </span>
               </NavLink>
             </div>
 
@@ -54,10 +58,11 @@ export function Layout() {
                   key={link.path}
                   to={link.path}
                   className={({ isActive }) =>
-                    `text-sm font-medium transition-colors hover:text-[#4D0E13] relative ${
-                      isActive ? 'text-[#4D0E13]' : 'text-gray-700'
+                    `transition-colors hover:text-[#2D1B13] relative ${
+                      isActive ? 'text-[#2D1B13]' : 'text-[#2D1B13]/55'
                     }`
                   }
+                  style={{ fontFamily: 'Poppins', fontWeight: 500, fontSize: '0.82rem', letterSpacing: '0.01em' }}
                 >
                   {({ isActive }) => (
                     <>
@@ -65,7 +70,7 @@ export function Layout() {
                       {isActive && (
                         <motion.div
                           layoutId="nav-underline"
-                          className="absolute -bottom-2 left-0 right-0 h-0.5 bg-[#4D0E13] rounded-full"
+                          className="absolute -bottom-2 left-0 right-0 h-0.5 bg-[#2D1B13] rounded-full"
                         />
                       )}
                     </>
@@ -75,9 +80,13 @@ export function Layout() {
             </div>
 
             {/* Actions - Right */}
-            <div className="flex items-center justify-end gap-6">
+            <div className="flex items-center justify-end gap-6 min-w-[220px]">
               {!isAuthenticated ? (
-                <NavLink to="/auth" className="text-sm font-medium text-gray-700 hover:text-[#4D0E13] transition-colors flex items-center gap-2">
+                <NavLink
+                  to="/auth"
+                  className="text-[#2D1B13]/60 hover:text-[#2D1B13] transition-colors flex items-center gap-2"
+                  style={{ fontFamily: 'Poppins', fontWeight: 500, fontSize: '0.8rem' }}
+                >
                   <User size={18} /> Login
                 </NavLink>
               ) : (
@@ -86,7 +95,8 @@ export function Layout() {
                     await signOutOfSupabase();
                     useAppStore.getState().logout();
                   }}
-                  className="text-sm font-medium text-gray-700 hover:text-red-800 transition-colors flex items-center gap-2"
+                  className="text-[#2D1B13]/60 hover:text-red-800 transition-colors flex items-center gap-2"
+                  style={{ fontFamily: 'Poppins', fontWeight: 500, fontSize: '0.8rem' }}
                 >
                   <LogIn size={18} className="rotate-180" /> Logout
                 </button>
@@ -115,11 +125,14 @@ export function Layout() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 pb-28 md:pb-0 md:pt-32 relative z-10 w-full overflow-x-hidden">
+      <main className="flex-1 pb-28 md:pb-0 md:pt-24 relative z-10 w-full overflow-x-hidden bg-[#F4EBE1]">
         {/* Mobile Header */}
         <div className="md:hidden w-full flex items-center justify-between px-6 pt-8 pb-4 relative z-20">
-          <NavLink to="/" className="text-2xl font-serif text-[#4D0E13] font-bold tracking-tight">
-            Aura <span className="font-light italic text-[#C8A49F]">Café</span>
+          <NavLink to="/" className="flex items-center gap-0.5">
+            <img src={logoImg} alt="Spoteafe Logo" className="h-8 w-auto object-contain" />
+            <span style={{ fontFamily: 'Montserrat', fontWeight: 600, fontSize: '1.1rem', color: '#2D1B13', letterSpacing: '-0.01em' }}>
+              poteafé
+            </span>
           </NavLink>
           {!isAuthenticated ? (
             <NavLink to="/auth" className="text-gray-700 hover:text-[#4D0E13] bg-white/50 p-2 rounded-full shadow-sm border border-[#D8C4AC]/30 transition-colors">

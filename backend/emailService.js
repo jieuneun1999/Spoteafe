@@ -1,5 +1,5 @@
 import { ImapFlow } from 'imapflow';
-import { createSupplierRequest, listActiveSupplierEmails, logSystemEvent } from './supplierService.js';
+import { createSupplierRequest, listActiveSupplierEmails, listSupplierRequests, logSystemEvent, updateSupplierRequestStatus, deleteSupplierRequest } from './supplierService.js';
 
 const RESTOCK_APPROVAL_SUBJECT = 'restock approval';
 
@@ -97,9 +97,13 @@ const parseAndValidateRequest = (body) => {
     /^\s*(?:inventory[_\s-]*id|item[_\s-]*id|id)\s*[:=-]\s*([a-zA-Z0-9._-]+)\s*$/im,
     /\b(?:inventory[_\s-]*id|item[_\s-]*id|id)\b\s*[:=-]\s*([a-zA-Z0-9._-]+)/i,
   ]);
+  // More flexible quantity parsing - catch quantity in multiple formats
   const labeledQuantityMatch = findMatch([
     /^\s*quantity\s*[:=-]\s*(\d+(?:\.\d+)?)\b/im,
     /\b(?:quantity|qty|amount)\b\s*[:=-]\s*(\d+(?:\.\d+)?)/i,
+    /^\s*(\d+(?:\.\d+)?)\s*$/im,  // Just a number on its own line
+    /(?:need|send|ship|provide|stock|restock|request|order|add)\s+(\d+(?:\.\d+)?)/i,
+    /(\d+(?:\.\d+)?)\s+(?:of|for|unit|units|piece|pieces|kg|g|liter|liters|L|ml)/i,
   ]);
   const labeledUnitMatch = findMatch([
     /^\s*unit\s*[:=-]\s*([a-zA-Z]+)\b/im,
@@ -219,11 +223,25 @@ const parseRequestFromBody = (body) => {
   return null;
 };
 
+const RECOVERY_THROTTLE_MS = 1000 * 60 * 5; // 5 minutes
+const recentReprocessMap = new Map();
+const EMAIL_POLL_DEBUG = String(process.env.EMAIL_POLL_DEBUG || 'false') === 'true';
+
+const pollLog = (...args) => {
+  if (EMAIL_POLL_DEBUG) console.log(...args);
+};
+
+const pollWarn = (...args) => {
+  if (EMAIL_POLL_DEBUG) console.warn(...args);
+};
+
 const processMessage = async (client, message, supplierEmails) => {
+  const sourceUid = Number(message.uid);
   const sender = message.envelope?.from?.[0]?.address?.toLowerCase();
   const subject = normalizeText(message.envelope?.subject);
   const body = extractPlainText(message.source);
   const isRestockApprovalSubject = subject.includes(RESTOCK_APPROVAL_SUBJECT);
+  const requestedAt = message.envelope?.date ? new Date(message.envelope.date).toISOString() : undefined;
 
   // Validate email sender
   const senderValidation = validateSupplierEmail(sender, supplierEmails);
@@ -233,48 +251,57 @@ const processMessage = async (client, message, supplierEmails) => {
   const { valid: isValidRequest, errors: parseErrors, parsed } = parseAndValidateRequest(body);
 
   console.log(
-    `[INGEST] UID ${message.uid} sender=${sender ?? 'unknown'} subject="${subject}" allowed=${isAllowedSender} restock=${isRestockApprovalSubject} parsed=${isValidRequest} quantity=${parsed?.quantity ?? 'n/a'}`
+    `[INGEST] UID ${sourceUid} sender=${sender ?? 'unknown'} subject="${subject}" allowed=${isAllowedSender} restock=${isRestockApprovalSubject} parsed=${isValidRequest} quantity=${parsed?.quantity ?? 'n/a'}`
   );
 
-  // Mark as seen if any validation fails
-  if (!isAllowedSender || !isRestockApprovalSubject || !isValidRequest) {
-    await client.messageFlagsAdd(message.uid, ['\\Seen']);
+  // Only mark as seen if sender or subject is invalid (they won't fix on retry)
+  // Keep parsing failures unseen so they retry on next poll when parsing improves
+  if (!isAllowedSender || !isRestockApprovalSubject) {
+    await client.messageFlagsAdd(sourceUid, ['\\Seen'], { uid: true });
     
     if (!isRestockApprovalSubject) {
-      console.log(`[INGEST] UID ${message.uid} skipped: subject did not match "${RESTOCK_APPROVAL_SUBJECT}".`);
+      console.log(`[INGEST] UID ${sourceUid} skipped: subject did not match "${RESTOCK_APPROVAL_SUBJECT}".`);
     } else if (!isAllowedSender) {
-      console.log(`[INGEST] UID ${message.uid} skipped: ${senderValidation[0]?.reason || 'sender validation failed'}`);
-    } else if (!isValidRequest) {
-      console.log(`[INGEST] UID ${message.uid} skipped: validation failed - ${parseErrors.join('; ')}`);
-      
-      // Log validation failure to system events for audit trail
-      await logSystemEvent({
-        domain: 'supplier_requests',
-        kind: 'email_validation_failed',
-        title: 'Email Validation Failed',
-        detail: `Email from ${sender} failed validation: ${parseErrors.join('; ')}`,
-        entityId: null,
-        metadata: {
-          supplier: sender,
-          sourceUid: String(message.uid),
-          errors: parseErrors,
-        },
-      });
+      console.log(`[INGEST] UID ${sourceUid} skipped: ${senderValidation[0]?.reason || 'sender validation failed'}`);
     }
     return;
   }
+
+  if (!isValidRequest) {
+    // Don't mark as seen - allow retry on next poll
+    console.log(`[INGEST] UID ${sourceUid} skipped (will retry): validation failed - ${parseErrors.join('; ')}`);
+    
+    // Log validation failure to system events for audit trail
+    await logSystemEvent({
+      domain: 'supplier_requests',
+      kind: 'email_validation_failed',
+      title: 'Email Validation Failed',
+      detail: `Email from ${sender} failed validation: ${parseErrors.join('; ')}`,
+      entityId: null,
+      metadata: {
+        supplier: sender,
+        sourceUid: String(sourceUid),
+        errors: parseErrors,
+      },
+    });
+    return;
+  }
+
+  // Do not permanently blacklist by UID; rely on `source_uid` upsert to avoid duplicates.
+  // This ensures that recreated or re-indexed messages with different UIDs are processed.
 
   const createdResult = await createSupplierRequest({
     itemName: parsed.itemName,
     quantity: parsed.quantity,
     unit: parsed.unit,
     supplierEmail: sender,
-    sourceUid: String(message.uid),
+    sourceUid: String(sourceUid),
+    requestedAt,
   });
   const created = createdResult.request;
 
   console.log(
-    `[INGEST] UID ${message.uid} stored request -> item=${created.itemName} inventory=${created.inventoryItemId ?? 'none'} qty=${created.quantity} ${created.unit ?? ''}`.trim()
+    `[INGEST] UID ${sourceUid} stored request -> item=${created.itemName} inventory=${created.inventoryItemId ?? 'none'} qty=${created.quantity} ${created.unit ?? ''}`.trim()
   );
 
   if (createdResult.created) {
@@ -287,7 +314,7 @@ const processMessage = async (client, message, supplierEmails) => {
       entityId: created.id,
       metadata: {
         supplier: sender,
-        sourceUid: String(message.uid),
+        sourceUid: String(sourceUid),
         item: created.itemName,
         quantity: created.quantity,
         unit: created.unit,
@@ -295,15 +322,20 @@ const processMessage = async (client, message, supplierEmails) => {
     });
   }
 
-  await client.messageFlagsAdd(message.uid, ['\\Seen']);
+  // Only mark as seen after successful processing
+  await client.messageFlagsAdd(sourceUid, ['\\Seen'], { uid: true });
 };
 
 const fetchSingleMessage = async (client, uid, options) => {
-  for await (const message of client.fetch(uid, options)) {
-    return message;
+  // Fetch by UID so we always read the intended message even when sequence numbers shift.
+  try {
+    return await client.fetchOne(uid, options, { uid: true });
+  } catch {
+    for await (const message of client.fetch(uid, options, { uid: true })) {
+      return message;
+    }
+    return null;
   }
-
-  return null;
 };
 
 const clearExistingInboxBacklog = async (client) => {
@@ -313,12 +345,12 @@ const clearExistingInboxBacklog = async (client) => {
     return;
   }
 
-  const unseenUids = await client.search({ seen: false });
+  const unseenUids = await client.search({ seen: false }, { uid: true });
   if (unseenUids.length === 0) {
     return;
   }
 
-  console.log(`Startup found ${unseenUids.length} unread message(s); leaving them unread so the poller can process valid supplier mail.`);
+  pollLog(`Startup found ${unseenUids.length} unread message(s); leaving them unread so the poller can process valid supplier mail.`);
 };
 
 const pollInbox = async (client) => {
@@ -326,20 +358,24 @@ const pollInbox = async (client) => {
   const lock = await client.getMailboxLock('INBOX');
 
   try {
-    // Search only messages with the expected subject to avoid scanning unrelated inbox traffic.
-    console.log('[POLL] Starting inbox check...');
-    const restockUids = await client.search({ all: true, subject: RESTOCK_APPROVAL_SUBJECT });
+    // Search for current inbox mail only. Deleted mail is ignored so old Gmail
+    // cleanup does not keep resurrecting stale supplier requests.
+    pollLog('[POLL] Starting inbox check...');
+      const restockUids = await client.search(
+        { all: true, subject: RESTOCK_APPROVAL_SUBJECT, not: { deleted: true } },
+        { uid: true }
+      );
     const newestFirstUids = [...restockUids].reverse();
-    console.log(`[POLL] Checked inbox. Found ${restockUids.length} restock approval email(s). Active suppliers: ${supplierEmails.join(', ')}`);
+    pollLog(`[POLL] Checked inbox. Found ${restockUids.length} restock approval email(s). Active suppliers: ${supplierEmails.join(', ')}`);
 
     if (restockUids.length > 0) {
-      console.log(`[DEBUG] Fetching last 5 for inspection...`);
+      pollLog(`[DEBUG] Fetching last 5 for inspection...`);
       const lastFive = newestFirstUids.slice(0, 5);
       for (const uid of lastFive) {
         const msg = await fetchSingleMessage(client, uid, { envelope: true, uid: true });
         const from = msg?.envelope?.from?.[0]?.address || 'unknown';
         const subj = normalizeText(msg?.envelope?.subject || 'no subject');
-        console.log(`  [DEBUG] UID ${uid}: From=${from}, Subject=${subj}`);
+        pollLog(`  [DEBUG] UID ${uid}: From=${from}, Subject=${subj}`);
       }
     }
 
@@ -347,22 +383,72 @@ const pollInbox = async (client) => {
     for (const uid of newestFirstUids) {
       const envelopeMessage = await fetchSingleMessage(client, uid, {
         envelope: true,
+        flags: true,
         uid: true,
       });
 
-      const sender = envelopeMessage?.envelope?.from?.[0]?.address?.toLowerCase();
-      const subject = normalizeText(envelopeMessage?.envelope?.subject);
-      const isAllowedSender = Boolean(sender && supplierEmails.includes(sender));
-      const isRestockApprovalSubject = subject.includes(RESTOCK_APPROVAL_SUBJECT);
-
-      console.log(`[POLL] UID ${uid} sender=${sender ?? 'unknown'} subject="${subject}" allowed=${isAllowedSender} restock=${isRestockApprovalSubject}`);
-
-      if (!isAllowedSender || !isRestockApprovalSubject) {
-        await client.messageFlagsAdd(uid, ['\\Seen']);
+      if (!envelopeMessage) {
         continue;
       }
 
-      const fullMessage = await fetchSingleMessage(client, uid, {
+      const messageUid = Number(envelopeMessage.uid ?? uid);
+
+      const sender = envelopeMessage?.envelope?.from?.[0]?.address?.toLowerCase();
+      const subject = normalizeText(envelopeMessage?.envelope?.subject);
+      const flags = new Set(Array.from(envelopeMessage?.flags ?? []));
+      const isSeen = flags.has('\\Seen');
+      const isAllowedSender = Boolean(sender && supplierEmails.includes(sender));
+      const isRestockApprovalSubject = subject.includes(RESTOCK_APPROVAL_SUBJECT);
+
+      pollLog(`[POLL] UID ${messageUid} sender=${sender ?? 'unknown'} subject="${subject}" allowed=${isAllowedSender} restock=${isRestockApprovalSubject} seen=${isSeen}`);
+
+      if (!isAllowedSender || !isRestockApprovalSubject) {
+        await client.messageFlagsAdd(messageUid, ['\\Seen'], { uid: true });
+        continue;
+      }
+
+      if (isSeen) {
+        // Throttle recovery attempts for the same UID to avoid noisy repeated logs.
+        const lastAttempt = recentReprocessMap.get(String(messageUid)) || 0;
+        if (Date.now() - lastAttempt < RECOVERY_THROTTLE_MS) {
+          pollLog(`[POLL] Skipping seen-message recovery for UID ${messageUid}: recently attempted.`);
+          continue;
+        }
+
+        // If the message is already \Seen we normally skip it. However,
+        // in past runs some messages were marked Seen (by the client or a
+        // previous run) but the corresponding supplier_requests row was
+        // never created (race or earlier deletion). To recover, check if
+        // a supplier request exists for this UID and attempt to reprocess
+        // the message if it doesn't exist yet. This is idempotent because
+        // createSupplierRequest upserts on source_uid.
+        try {
+          const allRequests = await listSupplierRequests();
+          const exists = allRequests.some((r) => String(r.sourceUid) === String(messageUid));
+          if (!exists) {
+            pollLog(`[POLL] Message UID ${messageUid} is Seen but no DB row found — attempting reprocessing.`);
+            // record attempt timestamp to throttle future retries
+            recentReprocessMap.set(String(messageUid), Date.now());
+            const fullMessage = await fetchSingleMessage(client, messageUid, {
+              envelope: true,
+              source: true,
+              uid: true,
+            });
+
+            if (fullMessage) {
+              await processMessage(client, fullMessage, supplierEmails);
+            }
+          } else {
+            // existing DB row present — nothing to do
+          }
+        } catch (err) {
+          pollWarn('[POLL] Error during seen-message recovery check:', err?.message ?? err);
+        }
+
+        continue;
+      }
+
+      const fullMessage = await fetchSingleMessage(client, messageUid, {
         envelope: true,
         source: true,
         uid: true,
@@ -370,6 +456,85 @@ const pollInbox = async (client) => {
 
       if (fullMessage) {
         await processMessage(client, fullMessage, supplierEmails);
+      }
+    }
+
+    const currentUidSet = new Set(newestFirstUids.map((uid) => String(uid)));
+    const requests = await listSupplierRequests().catch((error) => {
+      console.warn('Failed to fetch supplier requests for stale cleanup:', error?.message ?? error);
+      return [];
+    });
+    // Default grace period before treating a missing email as stale: 24 hours.
+    // Previously this was 60s which could race with ingestion and mailbox state
+    // (messages moved/archived). Make deletions conservative by default.
+    const GRACE_MS = Number(process.env.IMAP_STALE_GRACE_MS || 24 * 60 * 60 * 1000); // default 24h
+
+    const stalePendingRequests = requests.filter((request) => {
+      try {
+        if (request.status !== 'pending') return false;
+        if (!request.sourceUid) return false;
+        // If request is still present in mailbox INBOX scan, keep it.
+        // Note: Gmail may move/label messages so absence from INBOX does not
+        // necessarily mean the message was deleted. We therefore only treat
+        // a missing message as stale after a conservative grace period.
+        if (currentUidSet.has(String(request.sourceUid))) return false;
+
+        // Only consider it stale if it was created more than GRACE_MS ago to avoid race conditions
+        const createdAt = request.createdAt ? new Date(request.createdAt).getTime() : null;
+        if (!createdAt) return false;
+        if (Date.now() - createdAt < GRACE_MS) {
+          pollLog(`[POLL] Skipping deletion for request ${request.id}: source UID ${request.sourceUid} missing from INBOX but within grace window.`);
+          return false;
+        }
+
+        // At this point the message has been missing from INBOX longer than GRACE_MS.
+        // We will treat it as stale and allow deletion. This avoids accidental
+        // removal of pending requests when messages are merely moved/archived.
+        return true;
+      } catch (err) {
+        return false;
+      }
+    });
+
+    if (stalePendingRequests.length > 0) {
+      const enableAutoDelete = String(process.env.IMAP_ENABLE_AUTO_DELETE || 'false') === 'true';
+      if (enableAutoDelete) {
+        pollLog(`[POLL] Deleting ${stalePendingRequests.length} stale pending supplier request(s) removed from Gmail.`);
+      } else {
+        pollLog(`[POLL] Detected ${stalePendingRequests.length} stale pending supplier request(s) removed from INBOX (auto-delete disabled). Logging events only.`);
+      }
+
+      for (const request of stalePendingRequests) {
+        try {
+          // If auto-delete is enabled, remove the pending request; otherwise
+          // only record an audit event marking it as stale so it does not
+          // vanish mysteriously during debugging.
+          let deleted = null;
+          if (enableAutoDelete) {
+            deleted = await deleteSupplierRequest(request.id).catch((err) => {
+              console.warn(`Failed to delete stale supplier request ${request.id}:`, err?.message ?? err);
+              return null;
+            });
+          }
+
+          await logSystemEvent({
+            domain: 'supplier_requests',
+            kind: enableAutoDelete ? 'request_deleted_stale_email' : 'request_marked_stale_email',
+            title: enableAutoDelete ? 'Supplier Request Deleted (Email Removed)' : 'Supplier Request Marked Stale (Email Removed)',
+            detail: enableAutoDelete
+              ? `Deleted pending request for ${request.itemName} because its source email is no longer in Gmail.`
+              : `Marked pending request for ${request.itemName} as stale because its source email is not in INBOX. Auto-delete is disabled.`,
+            entityId: request.id,
+            metadata: {
+              sourceUid: String(request.sourceUid),
+              itemName: request.itemName,
+              supplierEmail: request.supplierEmail,
+              autoDelete: enableAutoDelete,
+            },
+          });
+        } catch (error) {
+          console.warn(`Failed to delete/log stale supplier request ${request.id}:`, error?.message ?? error);
+        }
       }
     }
   } finally {
@@ -388,8 +553,89 @@ export const startEmailListener = async () => {
     logger: false,
   });
 
+  let stopped = false;
+  let reconnecting = false;
+  let pollTimer = null;
+  let pollInFlight = false;
+  let rerunRequested = false;
+
+  const clearPollTimer = () => {
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const ensureMailboxReady = async () => {
+    if (client.usable) return;
+    if (reconnecting) return;
+
+    reconnecting = true;
+    try {
+      console.warn('[IMAP] Connection became unusable, reconnecting...');
+      try {
+        client.close();
+      } catch {
+        // ignore close errors while reconnecting
+      }
+
+      await client.connect();
+      await client.mailboxOpen('INBOX');
+      console.log('[IMAP] Reconnected and mailbox reopened.');
+    } finally {
+      reconnecting = false;
+    }
+  };
+
+  const scheduleNextPoll = (delayMs = 10000) => {
+    if (stopped) return;
+    clearPollTimer();
+    pollTimer = setTimeout(() => {
+      void runPollCycle();
+    }, delayMs);
+  };
+
+  const runPollCycle = async () => {
+    if (stopped) return;
+
+    if (pollInFlight) {
+      rerunRequested = true;
+      return;
+    }
+
+    pollInFlight = true;
+
+    try {
+      pollLog('[EMAIL] poll cycle');
+      await ensureMailboxReady();
+      await pollInbox(client);
+      scheduleNextPoll(10000);
+    } catch (error) {
+      console.error('Supplier mailbox poll failed:', error);
+      scheduleNextPoll(5000);
+    } finally {
+      pollInFlight = false;
+      if (rerunRequested && !stopped) {
+        rerunRequested = false;
+        clearPollTimer();
+        pollTimer = setTimeout(() => {
+          void runPollCycle();
+        }, 0);
+      }
+    }
+  };
+
   client.on('error', (error) => {
     console.error('IMAP client error:', error);
+  });
+
+  client.on('close', () => {
+    console.warn('[IMAP] Connection closed; poll loop will reconnect automatically.');
+  });
+
+  client.on('exists', () => {
+    // New mail should be read immediately instead of waiting for the next interval.
+    void runPollCycle();
   });
 
   await client.connect();
@@ -399,19 +645,20 @@ export const startEmailListener = async () => {
     console.error('Failed to clear existing inbox backlog:', error);
   });
 
-  await pollInbox(client).catch((error) => {
-    console.error('Initial supplier mailbox poll failed:', error);
-  });
-
-  const timer = setInterval(() => {
-    void pollInbox(client).catch((error) => {
-      console.error('Supplier mailbox poll failed:', error);
-    });
-  }, 10000);
+  await runPollCycle();
 
   const stop = async () => {
-    clearInterval(timer);
-    await client.logout();
+    stopped = true;
+    clearPollTimer();
+    try {
+      await client.logout();
+    } catch {
+      try {
+        client.close();
+      } catch {
+        // ignore shutdown errors
+      }
+    }
   };
 
   return { client, stop };

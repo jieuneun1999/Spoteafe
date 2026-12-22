@@ -4,6 +4,7 @@ import { useAppStore } from '../../store';
 import type { DashboardView } from './Sidebar';
 import { toast } from 'sonner';
 import { fetchPaymentReconciliationReports, fetchRefundAuditLogs, fetchShiftSessions, type PaymentReconciliationReportSummary, type RefundAuditLogSummary, type ShiftSessionSummary } from '../../lib/supabaseSync';
+import { isBlockedQueueOrder } from '../../utils/orderFilters';
 
 interface OverviewViewProps {
   onNavigate: (view: DashboardView) => void;
@@ -34,6 +35,12 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   const lastOrderActionAt = useRef(0);
   const deferredSearchQuery = useDeferredValue(searchQuery.trim().toLowerCase());
 
+  const visibleOrders = useMemo(() => orders.filter((order) => {
+    if (isBlockedQueueOrder(order)) return false;
+    if (deferredSearchQuery && !order.orderNumber.toLowerCase().includes(deferredSearchQuery) && !order.items.some((item) => item.name.toLowerCase().includes(deferredSearchQuery))) return false;
+    return true;
+  }), [deferredSearchQuery, orders]);
+
   const canActOnOrder = () => {
     const now = Date.now();
     if (now - lastOrderActionAt.current < 500) return false;
@@ -42,7 +49,6 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   };
 
   const now = Date.now();
-  const totalItems = inventory.length;
 
   const startOfDayTimestamp = useMemo(() => {
     const start = new Date();
@@ -51,11 +57,11 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   }, []);
 
   const lowStockItems = useMemo(() => inventory.filter((item) => item.status === 'low'), [inventory]);
-  const activeOrders = useMemo(() => orders.filter((order) => order.status !== 'completed'), [orders]);
-  const completedOrders = useMemo(() => orders.filter((order) => order.status === 'completed'), [orders]);
+  const activeOrders = useMemo(() => visibleOrders.filter((order) => order.status !== 'completed'), [visibleOrders]);
+  const completedOrders = useMemo(() => visibleOrders.filter((order) => order.status === 'completed'), [visibleOrders]);
   const lateOrders = useMemo(() => activeOrders.filter((order) => (now - order.createdAt) / 60000 > order.estimatedTime), [activeOrders, now]);
 
-  const todayOrders = useMemo(() => orders.filter((order) => order.createdAt >= startOfDayTimestamp), [orders, startOfDayTimestamp]);
+  const todayOrders = useMemo(() => visibleOrders.filter((order) => order.createdAt >= startOfDayTimestamp), [visibleOrders, startOfDayTimestamp]);
   const todayCompleted = useMemo(() => todayOrders.filter((order) => order.status === 'completed'), [todayOrders]);
   const todayRevenue = useMemo(() => todayCompleted.reduce((sum, order) => sum + order.total, 0), [todayCompleted]);
   const todayCashOrders = useMemo(() => todayCompleted.filter((order) => order.paymentMethod === 'cash'), [todayCompleted]);
@@ -131,11 +137,34 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
   ].slice(0, 4), [inventoryAdjustments.length, lateOrders.length, lowStockItems.length, wasteLogs.length]);
 
   const stats = useMemo(() => [
-    { title: "Total Items", value: totalItems.toString(), desc: "All inventory items", icon: Package, color: "text-[#4D0E13]" },
-    { title: "Low Stock Items", value: lowStockItems.length.toString(), desc: "Needs restocking", icon: AlertCircle, color: "text-red-500", badge: true },
-    { title: "Active Orders", value: activeOrders.length.toString(), desc: "In progress", icon: Coffee, color: "text-[#4D0E13]" },
-    { title: "Completed Today", value: completedOrders.length.toString(), desc: "Orders completed", icon: CheckCircle2, color: "text-green-600" }
-  ], [activeOrders.length, completedOrders.length, lowStockItems.length, totalItems]);
+    { title: 'Total Revenue', value: `P ${todayRevenue.toFixed(2)}`, desc: 'Completed today', icon: Package, color: 'text-[#4D0E13]' },
+    { title: 'Low Stock Items', value: lowStockItems.length.toString(), desc: 'Needs restocking', icon: AlertCircle, color: 'text-red-500', badge: true },
+    { title: 'Active Orders', value: activeOrders.length.toString(), desc: 'In progress', icon: Coffee, color: 'text-[#4D0E13]' },
+    { title: 'Completed Today', value: completedOrders.length.toString(), desc: 'Orders completed', icon: CheckCircle2, color: 'text-green-600' }
+  ], [activeOrders.length, completedOrders.length, lowStockItems.length, todayRevenue]);
+
+  const handleStatNavigate = (title: string) => {
+    if (title === 'Low Stock Items') {
+      try {
+        window.sessionStorage.setItem('aura-dashboard-inventory-focus', 'low-stock');
+      } catch {
+        // ignore storage write failures
+      }
+      onNavigate('inventory');
+      return;
+    }
+    if (title === 'Active Orders') {
+      onNavigate('orders');
+      return;
+    }
+    if (title === 'Total Revenue') {
+      onNavigate('analytics');
+      return;
+    }
+    if (title === 'Completed Today') {
+      onNavigate('history');
+    }
+  };
 
   const filteredInventory = useMemo(() => inventory.filter((item) => {
     if (showLowStockOnly && item.status !== 'low') return false;
@@ -169,12 +198,6 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
     if (diffSeconds < 86400) return `Updated ${Math.floor(diffSeconds / 3600)}h ago`;
     return `Updated ${Math.floor(diffSeconds / 86400)}d ago`;
   };
-
-  const visibleOrders = useMemo(() => orders.filter((order) => {
-    if (order.status === 'completed') return false;
-    if (deferredSearchQuery && !order.orderNumber.toLowerCase().includes(deferredSearchQuery) && !order.items.some((item) => item.name.toLowerCase().includes(deferredSearchQuery))) return false;
-    return true;
-  }), [deferredSearchQuery, orders]);
 
   const orderGroups = useMemo(() => ({
     pending: visibleOrders.filter((order) => order.status === 'pending'),
@@ -235,7 +258,12 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
       {/* Stats Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {stats.map((stat, idx) => (
-          <div key={idx} className="bg-white/60 backdrop-blur-xl border border-white/80 rounded-[1.5rem] p-6 shadow-[0_4px_24px_rgba(77,14,19,0.02)] flex flex-col justify-between relative group hover:-translate-y-1 transition-all">
+          <button
+            key={idx}
+            type="button"
+            onClick={() => handleStatNavigate(stat.title)}
+            className="bg-white/60 backdrop-blur-xl border border-white/80 rounded-[1.5rem] p-6 shadow-[0_4px_24px_rgba(77,14,19,0.02)] flex flex-col justify-between relative group hover:-translate-y-1 transition-all text-left"
+          >
             <div className="flex justify-between items-start mb-4">
               <div>
                 <h3 className="text-[#4D0E13]/70 text-sm font-semibold">{stat.title}</h3>
@@ -249,7 +277,7 @@ export function OverviewView({ onNavigate }: OverviewViewProps) {
             {stat.badge && (
               <div className="absolute top-6 right-16 w-2 h-2 rounded-full bg-red-500 animate-pulse" />
             )}
-          </div>
+          </button>
         ))}
       </div>
 

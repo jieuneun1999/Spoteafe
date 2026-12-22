@@ -1,23 +1,29 @@
 @import "tailwindcss";
 
 @theme {
-  --color-creme: #EEE4DA;
-  --color-sand: #D8C4AC;
-  --color-dusty-pink: #C8A49F;
-  --color-burgundy: #4D0E13;
+  --color-creme: #F4EBE1;
+  --color-sand: #D4BCA8;
+  --color-dusty-pink: #B8997E;
+  --color-burgundy: #2D1B13;
+  --color-dark-brown: #1F1210;
+  --color-warm-tan: #D4BCA8;
 
-  --font-serif: "Montserrat", sans-serif;
-  --font-sans: "Source Sans 3", sans-serif;
+  --font-logo: "Montserrat", sans-serif;
+  --font-display: "Poppins", sans-serif;
+  --font-nav: "Poppins", sans-serif;
+  --font-script: "Allura", cursive;
+  --font-sans: "Inter", sans-serif;
+  --font-product: "Poppins", sans-serif;
 }
 
 :root {
   background-color: var(--color-creme);
-  color: #1A1A1A;
+  color: var(--color-burgundy);
   font-family: var(--font-sans);
 }
 
 h1, h2, h3, h4, h5, h6 {
-  font-family: var(--font-serif);
+  font-family: var(--font-display);
   color: var(--color-burgundy);
 }
 

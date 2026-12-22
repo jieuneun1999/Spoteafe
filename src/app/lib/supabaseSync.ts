@@ -1,6 +1,7 @@
 import { MENU_ITEMS } from '../data';
 import type { CartItem, DrinkCustomization, HistoryEvent, HistoryEventKind, InventoryItem, Order, OrderStatus, PaymentMethod, Product, Receipt, SupplierContact, SupplierRequest, SupplierRequestStatus, Unit, WasteReason } from '../store';
 import { getStoredSession, isSupabaseSessionExpired, refreshSupabaseSession } from './supabaseAuth';
+import { isBlockedQueueOrder } from '../utils/orderFilters';
 
 export type PublicOrderBoardEntry = {
   id: string;
@@ -47,6 +48,7 @@ type SupabaseSnapshot = {
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.replace(/\/$/, '');
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const SUPABASE_PRODUCT_IMAGES_BUCKET = import.meta.env.VITE_SUPABASE_PRODUCT_IMAGES_BUCKET ?? 'product-images';
+const ADMIN_API_URL = import.meta.env.VITE_ADMIN_API_URL?.replace(/\/$/, '');
 
 const isConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
@@ -123,6 +125,74 @@ const mapSupplierContactRow = (row: any): SupplierContact => ({
   updatedAt: row.updated_at ? new Date(row.updated_at).getTime() : row.updatedAt ? Number(row.updatedAt) : undefined,
 });
 
+export const fetchSupplierSnapshot = async (): Promise<Pick<SupabaseSnapshot, 'supplierRequests' | 'supplierContacts'> | null> => {
+  if (!isConfigured) {
+    console.log('[fetchSupplierSnapshot] Supabase not configured');
+    return null;
+  }
+
+  console.log('[fetchSupplierSnapshot] Fetching supplier data...');
+  const supplierRequestsRaw = await fetchRows<any>('supplier_requests', 'select=*&order=created_at.desc').catch((err) => {
+    console.error('[fetchSupplierSnapshot] supplier_requests fetch failed:', err);
+    return [];
+  });
+  const supplierContactsRaw = await fetchRows<any>('supplier_contacts', 'select=*&order=created_at.desc').catch((err) => {
+    console.error('[fetchSupplierSnapshot] supplier_contacts fetch failed:', err);
+    return [];
+  });
+
+  console.log(`[fetchSupplierSnapshot] Retrieved ${supplierRequestsRaw.length} requests, ${supplierContactsRaw.length} contacts`);
+
+  return {
+    supplierRequests: supplierRequestsRaw.map(mapSupplierRequestRow),
+    supplierContacts: supplierContactsRaw.map(mapSupplierContactRow),
+  };
+};
+
+export const fetchSupplierDataFromBackend = async (): Promise<Pick<SupabaseSnapshot, 'supplierRequests' | 'supplierContacts'> | null> => {
+  if (!ADMIN_API_URL) {
+    console.log('[fetchSupplierDataFromBackend] Admin API URL not configured');
+    return null;
+  }
+
+  try {
+    console.log('[fetchSupplierDataFromBackend] Fetching from backend...');
+    
+    const [requestsRes, contactsRes] = await Promise.all([
+      fetch(`${ADMIN_API_URL}/supplier_requests`).catch((err) => {
+        console.error('[fetchSupplierDataFromBackend] requests fetch error:', err?.message ?? err);
+        return { ok: false, status: 0, statusText: String(err) };
+      }),
+      fetch(`${ADMIN_API_URL}/supplier_contacts`).catch((err) => {
+        console.error('[fetchSupplierDataFromBackend] contacts fetch error:', err?.message ?? err);
+        return { ok: false, status: 0, statusText: String(err) };
+      }),
+    ]);
+
+    if (!requestsRes.ok) {
+      console.error(`[fetchSupplierDataFromBackend] Requests endpoint failed: ${requestsRes.status} ${requestsRes.statusText}`);
+      return null;
+    }
+    if (!contactsRes.ok) {
+      console.error(`[fetchSupplierDataFromBackend] Contacts endpoint failed: ${contactsRes.status} ${contactsRes.statusText}`);
+      return null;
+    }
+
+    const supplierRequestsRaw = await requestsRes.json();
+    const supplierContactsRaw = await contactsRes.json();
+
+    console.log(`[fetchSupplierDataFromBackend] Retrieved ${supplierRequestsRaw.length} requests, ${supplierContactsRaw.length} contacts`);
+
+    return {
+      supplierRequests: (supplierRequestsRaw || []).map(mapSupplierRequestRow),
+      supplierContacts: (supplierContactsRaw || []).map(mapSupplierContactRow),
+    };
+  } catch (err) {
+    console.error('[fetchSupplierDataFromBackend] Error:', err instanceof Error ? err.message : err);
+    return null;
+  }
+};
+
 const sanitizePathSegment = (value: string) =>
   value
     .toLowerCase()
@@ -141,12 +211,18 @@ const isDrinkCategory = (category: string) => {
   return normalized.includes('beverage') || normalized.includes('coffee') || normalized.includes('tea');
 };
 
+const orderStatusSyncCache = new Map<string, OrderStatus>();
+
 const normalizeHistoryText = (value: string) => String(value ?? '').trim().toLowerCase();
 
 export const classifyHistoryEvent = (event: Pick<HistoryEvent, 'domain' | 'title' | 'detail'> & { kind?: HistoryEventKind }) => {
   const title = normalizeHistoryText(event.title);
   const detail = normalizeHistoryText(event.detail);
   const haystack = `${title} ${detail}`;
+
+  if (event.domain === 'supplier' || (event.kind as string | undefined) === 'supplier') {
+    return 'supplier';
+  }
 
   if ((event.kind as string | undefined) === 'receive') return 'stock_in';
   if ((event.kind as string | undefined) === 'movement') return 'order';
@@ -208,6 +284,7 @@ export const classifyHistoryEvent = (event: Pick<HistoryEvent, 'domain' | 'title
     return 'correction';
   }
 
+  if (event.domain === 'supplier') return 'supplier';
   if (event.domain === 'inventory') return 'correction';
   if (event.domain === 'products') return 'product';
   return 'order';
@@ -215,7 +292,14 @@ export const classifyHistoryEvent = (event: Pick<HistoryEvent, 'domain' | 'title
 
 const mapSystemHistoryRow = (row: any): HistoryEvent => ({
   id: String(row.id),
-  domain: row.domain === 'inventory' ? 'inventory' : row.domain === 'products' ? 'products' : 'orders',
+  domain: (() => {
+    const sourceDomain = String(row?.metadata?.source_domain ?? '').toLowerCase();
+    if (sourceDomain === 'supplier_requests') return 'supplier';
+    if (String(row.domain) === 'supplier_requests') return 'supplier';
+    if (String(row.domain) === 'inventory') return 'inventory';
+    if (String(row.domain) === 'products') return 'products';
+    return 'orders';
+  })(),
   kind: row.kind
     ? ((row.kind === 'receive' || row.kind === 'stock_in'
         ? 'stock_in'
@@ -223,6 +307,8 @@ const mapSystemHistoryRow = (row: any): HistoryEvent => ({
           ? 'order'
           : row.kind === 'inventory'
             ? 'correction'
+            : String(row.kind).startsWith('request_') || String(row.kind).startsWith('email_')
+              ? 'supplier'
             : row.kind) as HistoryEventKind)
     : undefined,
   title: String(row.title ?? ''),
@@ -262,11 +348,32 @@ const request = async <T>(path: string, init: RequestInit = {}): Promise<T | nul
     ...(init.headers ?? {}),
   };
 
-  let response = await fetch(`${SUPABASE_URL}${path}`, {
+  const fetchViaBackendProxy = async () => {
+    if (!ADMIN_API_URL) return null;
+
+    const response = await fetch(`${ADMIN_API_URL}/supabase${path}`, {
+      cache: 'no-store',
+      ...init,
+      headers: primaryHeaders,
+    });
+
+    return response;
+  };
+
+  const fetchDirect = async () => fetch(`${SUPABASE_URL}${path}`, {
     cache: 'no-store',
     ...init,
     headers: primaryHeaders,
   });
+
+  let response = await fetchViaBackendProxy().catch((err) => {
+    console.warn('[request] backend proxy failed, falling back to direct Supabase fetch:', err instanceof Error ? err.message : err);
+    return null;
+  });
+
+  if (!response) {
+    response = await fetchDirect();
+  }
 
   // If the stored bearer token is stale, retry once with anon credentials.
   if (!response.ok && (response.status === 401 || response.status === 403)) {
@@ -276,11 +383,17 @@ const request = async <T>(path: string, init: RequestInit = {}): Promise<T | nul
       Authorization: `Bearer ${SUPABASE_ANON_KEY ?? ''}`,
     };
 
-    response = await fetch(`${SUPABASE_URL}${path}`, {
-      cache: 'no-store',
-      ...init,
-      headers: fallbackHeaders,
-    });
+    response = ADMIN_API_URL
+      ? await fetch(`${ADMIN_API_URL}/supabase${path}`, {
+          cache: 'no-store',
+          ...init,
+          headers: fallbackHeaders,
+        })
+      : await fetch(`${SUPABASE_URL}${path}`, {
+          cache: 'no-store',
+          ...init,
+          headers: fallbackHeaders,
+        });
   }
 
   if (!response.ok) {
@@ -365,8 +478,72 @@ const upsertRows = async <T>(table: string, rows: T[], onConflict: string) => {
 };
 
 const fetchRows = async <T>(table: string, query = 'select=*') => {
-  const result = await request<T[]>(`/rest/v1/${table}?${query}`, { method: 'GET' });
-  return result ?? [];
+  try {
+    console.log(`[fetchRows] ${table}: ${query}`);
+    // Try admin API first for tables with dedicated read endpoints.
+    const useAdminFor = new Set([
+      'supplier_requests',
+      'supplier_contacts',
+      'products',
+      'orders',
+      'inventory_items',
+      'product_recipes',
+      'order_items',
+      'system_history_events',
+      'waste_logs',
+      'inventory_adjustments',
+    ]);
+    
+    if (ADMIN_API_URL && useAdminFor.has(table)) {
+      try {
+        const adminRes = await fetch(`${ADMIN_API_URL}/${table}?${query}`, { cache: 'no-store' });
+        if (adminRes.ok) {
+          const json = await adminRes.json();
+          const count = json ? (json as any[]).length : 0;
+          console.log(`[fetchRows] ${table}: got ${count} rows (from admin)`);
+          return json as T[];
+        }
+        console.log(`[fetchRows] admin endpoint for ${table} returned ${adminRes.status}, trying direct Supabase`);
+      } catch (err) {
+        console.log(`[fetchRows] admin endpoint for ${table} failed, trying direct Supabase:`, err instanceof Error ? err.message : err);
+      }
+    }
+
+    // Direct Supabase REST call with anon key for reads.
+    // This is the primary fallback that should work reliably for public reads.
+    if (SUPABASE_URL && SUPABASE_ANON_KEY) {
+      try {
+        const directUrl = `${SUPABASE_URL}/rest/v1/${table}?${query}`;
+        const directRes = await fetch(directUrl, {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            apikey: SUPABASE_ANON_KEY,
+            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          },
+        });
+        if (directRes.ok) {
+          const json = await directRes.json();
+          const count = json ? (json as any[]).length : 0;
+          console.log(`[fetchRows] ${table}: got ${count} rows (direct Supabase)`);
+          return json as T[];
+        }
+        console.log(`[fetchRows] direct Supabase for ${table} returned ${directRes.status}`);
+      } catch (err) {
+        console.log(`[fetchRows] direct Supabase for ${table} failed:`, err instanceof Error ? err.message : err);
+      }
+    }
+
+    // Fallback: use the general request() function (uses proxy or stored session).
+    console.log(`[fetchRows] using request() fallback for ${table}`);
+    const result = await request<T[]>(`/rest/v1/${table}?${query}`, { method: 'GET' });
+    const count = result ? (result as any[]).length : 0;
+    console.log(`[fetchRows] ${table}: got ${count} rows from request()`);
+    return result ?? [];
+  } catch (err) {
+    console.error(`[fetchRows] ${table} failed:`, err instanceof Error ? err.message : err);
+    return [];
+  }
 };
 
 const deleteRowsByIds = async (table: string, column: string, ids: string[]) => {
@@ -557,6 +734,20 @@ const DEMO_RECIPES = [
 ];
 
 const LEGACY_INVENTORY_IDS = new Set(['1', '2', '3', '4', '5', '6', '7', '8']);
+const DELETED_INVENTORY_STORAGE_KEY = 'aura-cafe-deleted-inventory-items';
+
+const loadDeletedInventoryIds = () => {
+  if (typeof window === 'undefined') return new Set<string>();
+  try {
+    const raw = window.localStorage.getItem(DELETED_INVENTORY_STORAGE_KEY);
+    if (!raw) return new Set<string>();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set<string>();
+    return new Set(parsed.filter((value): value is string => typeof value === 'string' && value.length > 0));
+  } catch {
+    return new Set<string>();
+  }
+};
 
 export const bootstrapSupabaseDemo = async (): Promise<SupabaseSnapshot | null> => {
   if (!isConfigured) return null;
@@ -612,8 +803,15 @@ export const bootstrapSupabaseDemo = async (): Promise<SupabaseSnapshot | null> 
   const inventoryAdjustmentsRaw = await fetchRows<any>('inventory_adjustments', 'select=*&order=created_at.desc');
   const wasteLogsRaw = await fetchRows<any>('waste_logs', 'select=*&order=created_at.desc');
   const systemHistoryRows = await fetchRows<any>('system_history_events', 'select=*&order=created_at.desc').catch(() => []);
-  const supplierRequestsRaw = await fetchRows<any>('supplier_requests', 'select=*&order=created_at.desc').catch(() => []);
-  const supplierContactsRaw = await fetchRows<any>('supplier_contacts', 'select=*&order=created_at.desc').catch(() => []);
+  const supplierRequestsRaw = await fetchRows<any>('supplier_requests', 'select=*&order=created_at.desc').catch((err) => {
+    console.error('[bootstrapSupabaseDemo] supplier_requests fetch failed:', err);
+    return [];
+  });
+  const supplierContactsRaw = await fetchRows<any>('supplier_contacts', 'select=*&order=created_at.desc').catch((err) => {
+    console.error('[bootstrapSupabaseDemo] supplier_contacts fetch failed:', err);
+    return [];
+  });
+  console.log('[bootstrapSupabaseDemo] Retrieved:', { supplierRequestsRaw: supplierRequestsRaw.length, supplierContactsRaw: supplierContactsRaw.length });
 
   const inventoryAdjustments: SupabaseSnapshot['inventoryAdjustments'] = inventoryAdjustmentsRaw.map((row) => ({
     id: String(row.id),
@@ -663,15 +861,26 @@ export const bootstrapSupabaseDemo = async (): Promise<SupabaseSnapshot | null> 
   }
 
   const hasLegacyInventory = inventory.some((item) => LEGACY_INVENTORY_IDS.has(String(item.id)));
+  const deletedInventoryIds = loadDeletedInventoryIds();
   const existingInventoryIds = new Set(inventory.map((item) => String(item.id)));
-  const missingSeedInventory = INBOX_INVENTORY.filter((item) => !existingInventoryIds.has(String(item.id)));
+  const missingSeedInventory = INBOX_INVENTORY.filter(
+    (item) => !existingInventoryIds.has(String(item.id)) && !deletedInventoryIds.has(String(item.id))
+  );
   if (inventory.length === 0 || hasLegacyInventory || missingSeedInventory.length > 0) {
-    const seedInventory = inventory.length === 0 ? INBOX_INVENTORY : missingSeedInventory;
+    const seedInventory = (inventory.length === 0 ? INBOX_INVENTORY : missingSeedInventory).filter(
+      (item) => !deletedInventoryIds.has(String(item.id))
+    );
     if (seedInventory.length > 0) {
       await upsertRows('inventory_items', seedInventory.map((item) => ({
-        ...item,
+        id: item.id,
+        name: item.name,
+        category: item.category,
+        stock: roundTo2(item.stock),
+        unit: item.unit,
         reorder_level: item.reorderLevel,
         monthly_restock_cap: deriveMonthlyRestockCap(item),
+        status: item.status,
+        updated_at: new Date().toISOString(),
       })), 'id');
 
       inventory = await fetchRows<InventoryItem>('inventory_items', 'select=*&order=created_at.asc');
@@ -749,7 +958,11 @@ export const bootstrapSupabaseDemo = async (): Promise<SupabaseSnapshot | null> 
     return acc;
   }, {});
 
-  const nextOrders: Order[] = ordersRaw.map((order) => {
+  const sanitizedOrdersRaw = ordersRaw.filter((order) => {
+    return !isBlockedQueueOrder(order);
+  });
+
+  const nextOrders: Order[] = sanitizedOrdersRaw.map((order) => {
     const persistedItems = orderItemsByOrderId[String(order.id)] ?? [];
     const receiptItems = Array.isArray((order.receipt_payload as any)?.items)
       ? ((order.receipt_payload as any).items as Array<{ name: string; quantity: number; unitPrice?: number; lineTotal?: number }> )
@@ -804,7 +1017,7 @@ export const bootstrapSupabaseDemo = async (): Promise<SupabaseSnapshot | null> 
   });
 
   const receipts: Record<string, Receipt> = {};
-  ordersRaw.forEach((order) => {
+  sanitizedOrdersRaw.forEach((order) => {
     const orderItems = nextOrders.find((entry) => entry.id === order.id)?.items ?? [];
     const payload = order.receipt_payload as Receipt | null;
 
@@ -1045,19 +1258,48 @@ export const syncSupabaseHistoryEvents = async (events: HistoryEvent[]) => {
       return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
     };
 
-    await upsertRows('system_history_events', events.map((event) => ({
-      id: event.id,
-      domain: event.domain,
-      kind: classifyHistoryEvent(event),
-      title: event.title,
-      detail: event.detail,
-      created_at: safeCreatedAtIso(event.createdAt),
-    })), 'id');
+    const mappedEvents = events
+      .filter((event) => {
+        // Only include events with valid domains
+        const domain = String(event.domain ?? 'inventory');
+        return ['orders', 'inventory', 'products', 'supplier_requests'].includes(domain);
+      })
+      .map((event) => {
+        const sourceDomain = String(event.domain ?? 'inventory');
+        // Normalize domain: 'supplier' -> 'supplier_requests'
+        const normalizedDomain = sourceDomain === 'supplier' ? 'supplier_requests' : sourceDomain;
+
+        return {
+          id: event.id,
+          domain: normalizedDomain,
+          kind: normalizedDomain, // Use domain as kind to satisfy database
+          title: event.title,
+          detail: event.detail,
+          metadata: {
+            source_domain: sourceDomain,
+          },
+          created_at: safeCreatedAtIso(event.createdAt),
+        };
+      });
+
+    if (mappedEvents.length === 0) {
+      console.debug('[syncSupabaseHistoryEvents] No valid events to sync');
+      return true;
+    }
+
+    // Batch history events into small chunks to avoid payload limits
+    const BATCH_SIZE = 20;
+    for (let i = 0; i < mappedEvents.length; i += BATCH_SIZE) {
+      const batch = mappedEvents.slice(i, i + BATCH_SIZE);
+      await upsertRows('system_history_events', batch, 'id').catch((err) => {
+        console.error(`[syncSupabaseHistoryEvents] batch ${Math.floor(i / BATCH_SIZE)} failed:`, err instanceof Error ? err.message : err);
+      });
+    }
 
     emitAppSyncSignal('history-event');
     return true;
   } catch (error) {
-    console.warn('[supabaseSync] history-event sync skipped', error);
+    console.warn('[syncSupabaseHistoryEvents] Sync failed:', error instanceof Error ? error.message : error);
     return false;
   }
 };
@@ -1083,7 +1325,7 @@ export const deleteSupabaseProductWithRecipe = async (productId: string) => {
 
 export const syncSupabaseInventory = async (inventory: InventoryItem[]) => {
   if (!isConfigured) return;
-  await upsertRows('inventory_items', inventory.map((item) => ({
+  const mappedInventory = inventory.map((item) => ({
     id: item.id,
     name: item.name,
     category: item.category,
@@ -1094,7 +1336,16 @@ export const syncSupabaseInventory = async (inventory: InventoryItem[]) => {
     updated_at: new Date(item.updatedAt).toISOString(),
     monthly_restock_cap:
       roundTo2(Math.max(item.monthlyRestockCap > 0 ? item.monthlyRestockCap : deriveMonthlyRestockCap(item), item.stock)),
-  })), 'id');
+  }));
+
+  // Batch inventory updates into chunks of 100 to avoid payload limits.
+  const BATCH_SIZE = 100;
+  for (let i = 0; i < mappedInventory.length; i += BATCH_SIZE) {
+    const batch = mappedInventory.slice(i, i + BATCH_SIZE);
+    await upsertRows('inventory_items', batch, 'id').catch((err) => {
+      console.error(`[syncSupabaseInventory] batch ${Math.floor(i / BATCH_SIZE)} failed:`, err instanceof Error ? err.message : err);
+    });
+  }
 
   emitAppSyncSignal('inventory-bulk');
 };
@@ -1122,21 +1373,32 @@ export const syncSupabaseOrderCreate = async (order: Order) => {
   });
 
   const rpcSuccess = await retryWrite(`create_order_with_items(${order.id})`, async () => {
-    await request('/rest/v1/rpc/create_order_with_items', {
+    const API_BASE = ADMIN_API_URL || 'http://localhost:8787';
+
+    // Post order row
+    await fetch(`${API_BASE}/api/orders`, {
       method: 'POST',
-      headers: {
-        Prefer: 'return=representation',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        p_order_id: order.id,
-        p_order_number: order.orderNumber,
-        p_order_type: order.orderType,
-        p_total: order.total,
-        p_estimated_time: order.estimatedTime,
-        p_items: richPayload,
-        p_payment_method: order.paymentMethod,
+        id: order.id,
+        order_number: order.orderNumber,
+        status: order.status,
+        order_type: order.orderType,
+        total: order.total,
+        estimated_time: order.estimatedTime,
+        created_at: new Date(order.createdAt).toISOString(),
+        updated_at: new Date(order.updatedAt ?? order.createdAt).toISOString(),
       }),
     });
+
+    // Post order items
+    if (richPayload.length > 0) {
+      await fetch(`${API_BASE}/api/order-items`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(richPayload),
+      });
+    }
   });
 
   if (rpcSuccess) {
@@ -1185,12 +1447,18 @@ export const syncSupabaseOrderCreate = async (order: Order) => {
 
 export const syncSupabaseOrderStatus = async (orderId: string, status: OrderStatus) => {
   if (!isConfigured) return;
+  if (orderStatusSyncCache.get(orderId) === status) return;
+
   await retryWrite(`set_order_status(${orderId},${status})`, async () => {
-    await request('/rest/v1/rpc/set_order_status', {
-      method: 'POST',
-      body: JSON.stringify({ p_order_id: orderId, p_status: status }),
+    const API_BASE = ADMIN_API_URL || 'http://localhost:8787';
+    await fetch(`${API_BASE}/api/orders/${encodeURIComponent(orderId)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
     });
   });
+
+  orderStatusSyncCache.set(orderId, status);
 
   emitAppSyncSignal('order-status');
 };
@@ -1236,15 +1504,6 @@ export const reconcileSupabaseOrders = async (
       continue;
     }
 
-    const replayPath = getOrderStatusReplayPath(order.status);
-    const remoteStatusIndex = replayPath.indexOf(remoteOrder.status);
-    const nextStatuses = remoteStatusIndex >= 0 ? replayPath.slice(remoteStatusIndex + 1) : replayPath;
-
-    for (const nextStatus of nextStatuses) {
-      await syncSupabaseOrderStatus(order.id, nextStatus);
-      updated += 1;
-    }
-
     const receipt = receipts[order.id];
     if (receipt && (order.status === 'preparing' || order.status === 'ready' || order.status === 'completed')) {
       await syncSupabaseOrderReceipt(order.id, receipt);
@@ -1278,16 +1537,18 @@ export const fetchPublicOrderBoard = async (): Promise<PublicOrderBoardEntry[] |
 
   if (!rows) return null;
 
-  return rows.map((row) => ({
-    id: row.id,
-    orderNumber: row.order_number,
-    status: row.status,
-    orderType: row.order_type,
-    paymentMethod: row.payment_method,
-    total: roundTo2(Number(row.total ?? 0)),
-    estimatedTime: Number(row.estimated_time ?? 0),
-    createdAt: new Date(row.created_at).getTime(),
-  }));
+  return rows
+    .filter((row) => !isBlockedQueueOrder({ id: row.id, orderNumber: row.order_number }))
+    .map((row) => ({
+      id: row.id,
+      orderNumber: row.order_number,
+      status: row.status,
+      orderType: row.order_type,
+      paymentMethod: row.payment_method,
+      total: roundTo2(Number(row.total ?? 0)),
+      estimatedTime: Number(row.estimated_time ?? 0),
+      createdAt: new Date(row.created_at).getTime(),
+    }));
 };
 
 export const fetchPublicCatalog = async (): Promise<Product[] | null> => {
@@ -1445,7 +1706,9 @@ export const syncSupabaseOrderReceipt = async (orderId: string, receipt: Receipt
 
 export const syncSupabaseInventoryItem = async (item: InventoryItem) => {
   if (!isConfigured) return;
-  await upsertRows('inventory_items', [{
+  const API_BASE = ADMIN_API_URL || 'http://localhost:8787';
+
+  const payload = {
     id: item.id,
     name: item.name,
     category: item.category,
@@ -1456,13 +1719,71 @@ export const syncSupabaseInventoryItem = async (item: InventoryItem) => {
     updated_at: new Date(item.updatedAt).toISOString(),
     monthly_restock_cap:
       roundTo2(Math.max(item.monthlyRestockCap > 0 ? item.monthlyRestockCap : deriveMonthlyRestockCap(item), item.stock)),
-  }], 'id');
+  };
+
+  const apiSuccess = await retryWrite(`inventory_item_upsert(${item.id})`, async () => {
+    const response = await fetch(`${API_BASE}/api/inventory/${encodeURIComponent(item.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+      const responseText = await response.text().catch(() => '');
+      throw new Error(`inventory item upsert failed: ${response.status} ${response.statusText}${responseText ? ` - ${responseText}` : ''}`);
+    }
+  });
+
+  if (!apiSuccess) {
+    await upsertRows('inventory_items', [payload], 'id');
+  }
 
   emitAppSyncSignal('inventory-item');
 };
 
-export const deleteSupabaseInventoryItem = async (inventoryItemId: string) => {
+export const deleteSupabaseInventoryItem = async (input: { inventoryItemId: string; inventoryItemName?: string }) => {
   if (!isConfigured) return;
+  const API_BASE = ADMIN_API_URL || 'http://localhost:8787';
+  const inventoryItemId = input.inventoryItemId;
+  const inventoryItemName = input.inventoryItemName ?? inventoryItemId;
+
+  const apiSuccess = await retryWrite(`inventory_item_delete(${inventoryItemId})`, async () => {
+    const doDelete = async () => fetch(`${API_BASE}/api/inventory/${encodeURIComponent(inventoryItemId)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ inventoryItemName }),
+    });
+
+    let response = await doDelete();
+
+    // If admin returned an HTML 404 (transient), retry once quickly before failing
+    if (response.status === 404) {
+      try {
+        console.warn(`[supabaseSync] Admin DELETE returned 404 for ${inventoryItemId}, retrying once`);
+      } catch {}
+      await wait(300);
+      response = await doDelete();
+    }
+
+    if (!response.ok && response.status !== 204) {
+      const responseText = await response.text().catch(() => '');
+      throw new Error(`inventory item delete failed: ${response.status} ${response.statusText}${responseText ? ` - ${responseText}` : ''}`);
+    }
+  });
+
+  if (apiSuccess) {
+    return;
+  }
+
+  // Notify UI that admin API failed and we're falling back to direct Supabase deletes.
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('aura-cafe-sync-error', {
+      detail: {
+        label: 'admin-delete-fallback',
+        error: `Admin API delete failed for ${inventoryItemId}; falling back to direct Supabase deletes.`,
+      },
+    }));
+  }
 
   await request(`/rest/v1/product_recipes?inventory_item_id=eq.${encodeURIComponent(inventoryItemId)}`, {
     method: 'DELETE',
@@ -1509,20 +1830,39 @@ export const syncSupabaseInventoryAdjustment = async (input: {
   note: string;
 }) => {
   if (!isConfigured) return;
-  await request('/rest/v1/inventory_adjustments', {
-    method: 'POST',
-    headers: {
-      Prefer: 'return=representation',
-    },
-    body: JSON.stringify({
-      inventory_item_id: input.inventoryItemId,
-      inventory_item_name: input.inventoryItemName,
-      type: input.type,
-      delta: roundTo2(input.delta),
-      unit: input.unit,
-      note: input.note,
-    }),
+  const API_BASE = ADMIN_API_URL || 'http://localhost:8787';
+
+  const apiSuccess = await retryWrite(`inventory_adjustment(${input.inventoryItemId})`, async () => {
+    await fetch(`${API_BASE}/api/inventory/adjust`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        inventoryItemId: input.inventoryItemId,
+        inventoryItemName: input.inventoryItemName,
+        type: input.type,
+        delta: roundTo2(input.delta),
+        unit: input.unit,
+        note: input.note,
+      }),
+    });
   });
+
+  if (!apiSuccess) {
+    await request('/rest/v1/inventory_adjustments', {
+      method: 'POST',
+      headers: {
+        Prefer: 'return=representation',
+      },
+      body: JSON.stringify({
+        inventory_item_id: input.inventoryItemId,
+        inventory_item_name: input.inventoryItemName,
+        type: input.type,
+        delta: roundTo2(input.delta),
+        unit: input.unit,
+        note: input.note,
+      }),
+    });
+  }
 };
 
 export const syncSupabaseWasteLog = async (input: {
@@ -1534,20 +1874,39 @@ export const syncSupabaseWasteLog = async (input: {
   note?: string;
 }) => {
   if (!isConfigured) return;
-  await request('/rest/v1/waste_logs', {
-    method: 'POST',
-    headers: {
-      Prefer: 'return=representation',
-    },
-    body: JSON.stringify({
-      inventory_item_id: input.inventoryItemId,
-      inventory_item_name: input.inventoryItemName,
-      quantity: roundTo2(input.quantity),
-      unit: input.unit,
-      reason: input.reason,
-      note: input.note,
-    }),
+  const API_BASE = ADMIN_API_URL || 'http://localhost:8787';
+
+  const apiSuccess = await retryWrite(`waste_log(${input.inventoryItemId})`, async () => {
+    await fetch(`${API_BASE}/api/inventory/waste`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        inventoryItemId: input.inventoryItemId,
+        inventoryItemName: input.inventoryItemName,
+        quantity: roundTo2(input.quantity),
+        unit: input.unit,
+        reason: input.reason,
+        note: input.note,
+      }),
+    });
   });
+
+  if (!apiSuccess) {
+    await request('/rest/v1/waste_logs', {
+      method: 'POST',
+      headers: {
+        Prefer: 'return=representation',
+      },
+      body: JSON.stringify({
+        inventory_item_id: input.inventoryItemId,
+        inventory_item_name: input.inventoryItemName,
+        quantity: roundTo2(input.quantity),
+        unit: input.unit,
+        reason: input.reason,
+        note: input.note,
+      }),
+    });
+  }
 
   emitAppSyncSignal('inventory-waste');
 };

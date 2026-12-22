@@ -17,6 +17,54 @@ import {
   syncSupabaseWasteLog,
 } from './lib/supabaseSync';
 import { getStoredAuthRole } from './lib/supabaseAuth';
+import { isBlockedQueueOrder } from './utils/orderFilters';
+
+const CLEARED_ORDERS_STORAGE_KEY = 'aura-cafe-cleared-orders';
+const DELETED_INVENTORY_STORAGE_KEY = 'aura-cafe-deleted-inventory-items';
+
+const loadClearedOrderIds = (): string[] => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(CLEARED_ORDERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.filter((value): value is string => typeof value === 'string' && value.length > 0))];
+  } catch {
+    return [];
+  }
+};
+
+const persistClearedOrderIds = (ids: string[]) => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CLEARED_ORDERS_STORAGE_KEY, JSON.stringify([...new Set(ids)]));
+  } catch {
+    // Ignore localStorage write failures.
+  }
+};
+
+const loadDeletedInventoryIds = (): string[] => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(DELETED_INVENTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.filter((value): value is string => typeof value === 'string' && value.length > 0))];
+  } catch {
+    return [];
+  }
+};
+
+const persistDeletedInventoryIds = (ids: string[]) => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DELETED_INVENTORY_STORAGE_KEY, JSON.stringify([...new Set(ids)]));
+  } catch {
+    // Ignore localStorage write failures.
+  }
+};
 
 export type Product = {
   id: string;
@@ -185,9 +233,9 @@ export type SupplierContact = {
   updatedAt?: number;
 };
 
-export type HistoryDomain = 'orders' | 'inventory' | 'products';
+export type HistoryDomain = 'orders' | 'inventory' | 'products' | 'supplier';
 
-export type HistoryEventKind = 'movement' | 'stock_in' | 'deduction' | 'correction' | 'waste' | 'product' | 'inventory' | 'order' | 'receipt';
+export type HistoryEventKind = 'movement' | 'stock_in' | 'deduction' | 'correction' | 'waste' | 'product' | 'inventory' | 'order' | 'receipt' | 'supplier';
 
 export type HistoryEvent = {
   id: string;
@@ -1010,7 +1058,7 @@ export const useAppStore = create<AppState>()(
 
       orders: [],
       receipts: {},
-      clearedOrderIds: [],
+      clearedOrderIds: loadClearedOrderIds(),
       currentOrderId: null,
       lastSyncedAt: null,
       lastSyncSource: null,
@@ -1020,45 +1068,18 @@ export const useAppStore = create<AppState>()(
         set((state) => {
           const nextProducts = (snapshot.products ?? state.products).map(ensureProductBarcode);
           const nextInventory = (snapshot.inventory ?? state.inventory).map((item) => ensureInventoryMonthlyCap(item));
-          const nextOrders = snapshot.orders ?? state.orders;
+          const nextOrders = (snapshot.orders ?? state.orders).filter((order) => !isBlockedQueueOrder(order));
           const nextReceipts = snapshot.receipts ?? state.receipts;
           const nextInventoryAdjustments = snapshot.inventoryAdjustments ?? state.inventoryAdjustments;
           const nextWasteLogs = snapshot.wasteLogs ?? state.wasteLogs;
-          const nextSupplierContacts = snapshot.supplierContacts ?? state.supplierContacts;
-          const nextSupplierRequests = snapshot.supplierRequests ?? state.supplierRequests;
+          const nextSupplierContacts = (snapshot.supplierContacts && snapshot.supplierContacts.length > 0) ? snapshot.supplierContacts : state.supplierContacts;
+          const nextSupplierRequests = (snapshot.supplierRequests && snapshot.supplierRequests.length > 0) ? snapshot.supplierRequests : state.supplierRequests;
+          const nextClearedOrderIds = [...new Set([...loadClearedOrderIds(), ...state.clearedOrderIds])];
 
-          const remoteHistory: HistoryEvent[] = [
-            ...nextOrders.map((order) => ({
-              id: `remote-order-${order.id}`,
-              domain: 'orders' as const,
-              title: `Order ${order.orderNumber} ${order.status}`,
-              detail: `${order.items.length} item(s) • P ${order.total.toFixed(2)}`,
-              createdAt: order.createdAt,
-            })),
-            ...Object.values(nextReceipts).map((receipt) => ({
-              id: `remote-receipt-${receipt.orderId}`,
-              domain: 'orders' as const,
-              title: `Receipt ${receipt.receiptNumber}`,
-              detail: `Order #${receipt.orderNumber} • P ${receipt.total.toFixed(2)}`,
-              createdAt: receipt.issuedAt,
-            })),
-            ...nextInventoryAdjustments.map((adj) => ({
-              id: `remote-adjustment-${adj.id}`,
-              domain: 'inventory' as const,
-              title: `${adj.inventoryItemName} ${adj.delta < 0 ? 'deducted' : 'updated'}`,
-              detail: `${adj.note} • ${adj.delta > 0 ? '+' : ''}${adj.delta.toFixed(2)} ${adj.unit}`,
-              createdAt: adj.createdAt,
-            })),
-            ...nextWasteLogs.map((log) => ({
-              id: `remote-waste-${log.id}`,
-              domain: 'inventory' as const,
-              title: `Waste logged for ${log.inventoryItemName}`,
-              detail: `${log.quantity.toFixed(2)} ${log.unit} • ${log.reason}${log.note ? ` • ${log.note}` : ''}`,
-              createdAt: log.createdAt,
-            })),
-          ]
-            .filter((event, index, list) => list.findIndex((entry) => entry.id === event.id) === index)
-            .sort((a, b) => b.createdAt - a.createdAt);
+          // Only use history events from the backend snapshot.
+          // Disabled automatic history event generation to prevent infinite queuing.
+          // History events are audit logs - they should be managed by the backend, not auto-generated client-side.
+          const remoteHistory: HistoryEvent[] = [];
 
           const mergedHistory = [
             ...(snapshot.historyEvents ?? []),
@@ -1066,13 +1087,15 @@ export const useAppStore = create<AppState>()(
             ...state.historyEvents,
           ]
             .filter((event, index, list) => list.findIndex((entry) => entry.id === event.id) === index)
-            .sort((a, b) => b.createdAt - a.createdAt);
+            .sort((a, b) => b.createdAt - a.createdAt)
+            .slice(0, 500); // Keep only last 500 to limit memory
 
           return {
             ...state,
             ...snapshot,
             products: nextProducts,
             inventory: nextInventory,
+            clearedOrderIds: nextClearedOrderIds,
             historyEvents: mergedHistory,
             supplierContacts: nextSupplierContacts,
             supplierRequests: nextSupplierRequests,
@@ -1165,6 +1188,7 @@ export const useAppStore = create<AppState>()(
           if (completedIds.length === 0) return state;
 
           const nextClearedIds = [...new Set([...state.clearedOrderIds, ...completedIds])];
+          persistClearedOrderIds(nextClearedIds);
 
           return {
             clearedOrderIds: nextClearedIds,
@@ -1310,6 +1334,7 @@ export const useAppStore = create<AppState>()(
         set((state) => {
           const target = state.orders.find((o) => o.id === orderId);
           if (!target) return state;
+          if (isBlockedQueueOrder(target)) return state;
 
           const allowedTransitions: Record<OrderStatus, OrderStatus[]> = {
             pending: ['preparing'],
@@ -1447,10 +1472,7 @@ export const useAppStore = create<AppState>()(
                 : order
             ),
             receipts: nextReceipts,
-            clearedOrderIds:
-              status === 'completed'
-                ? state.clearedOrderIds
-                : state.clearedOrderIds.filter((id) => id !== orderId),
+            clearedOrderIds: state.clearedOrderIds,
             inventory: nextInventory,
             inventoryBatches: nextBatches,
             inventoryAdjustments: nextAdjustments,
@@ -1496,10 +1518,13 @@ export const useAppStore = create<AppState>()(
           if (target) {
             void syncSupabaseOrderDelete(orderId);
           }
+          const nextClearedOrderIds = state.clearedOrderIds.filter((id) => id !== orderId);
+          persistClearedOrderIds(nextClearedOrderIds);
+
           return {
             orders: nextOrders,
             receipts: nextReceipts,
-            clearedOrderIds: state.clearedOrderIds.filter((id) => id !== orderId),
+            clearedOrderIds: nextClearedOrderIds,
             currentOrderId:
               state.currentOrderId === orderId
                 ? (nextOrders.find((o) => o.status !== 'completed')?.id ?? nextOrders[0]?.id ?? null)
@@ -1539,46 +1564,68 @@ export const useAppStore = create<AppState>()(
       supplierRequests: [],
 
       addInventoryItem: (item) =>
-        set((state) => {
-          const timestamp = Date.now();
-          const newItem = ensureInventoryMonthlyCap({ ...item, id: createId('inv'), updatedAt: timestamp });
-          void syncSupabaseInventoryItem(newItem);
-          void syncSupabaseInventoryAdjustment({
-            inventoryItemId: newItem.id,
-            inventoryItemName: newItem.name,
-            type: 'item_add',
-            delta: newItem.stock,
-            unit: newItem.unit,
-            note: 'Item created',
+        (() => {
+          const trimmedName = item.name.trim();
+          const normalizedName = trimmedName.toLowerCase();
+          const existingItem = get().inventory.find((inventoryItem) => inventoryItem.name.trim().toLowerCase() === normalizedName);
+
+          if (existingItem) {
+            get().updateInventoryItem(
+              existingItem.id,
+              {
+                name: trimmedName,
+                category: item.category,
+                stock: item.stock,
+                unit: item.unit,
+                reorderLevel: item.reorderLevel,
+                monthlyRestockCap: item.monthlyRestockCap,
+              },
+              'Item updated'
+            );
+            return;
+          }
+
+          set((state) => {
+            const timestamp = Date.now();
+            const newItem = ensureInventoryMonthlyCap({ ...item, name: trimmedName, id: createId('inv'), updatedAt: timestamp });
+            void syncSupabaseInventoryItem(newItem);
+            void syncSupabaseInventoryAdjustment({
+              inventoryItemId: newItem.id,
+              inventoryItemName: newItem.name,
+              type: 'item_add',
+              delta: newItem.stock,
+              unit: newItem.unit,
+              note: 'Item created',
+            });
+            return {
+              inventory: [...state.inventory, newItem],
+              inventoryAdjustments: [
+                {
+                  id: createId('adj'),
+                  inventoryItemId: newItem.id,
+                  inventoryItemName: newItem.name,
+                  type: 'item_add',
+                  delta: newItem.stock,
+                  unit: newItem.unit,
+                  note: 'Item created',
+                  createdAt: Date.now(),
+                },
+                ...state.inventoryAdjustments,
+              ],
+              historyEvents: [
+                {
+                  id: createId('hist'),
+                  domain: 'inventory',
+                  kind: 'stock_in',
+                  title: `${newItem.name} added`,
+                  detail: `${newItem.stock} ${newItem.unit} starting stock`,
+                  createdAt: Date.now(),
+                },
+                ...state.historyEvents,
+              ],
+            };
           });
-          return {
-            inventory: [...state.inventory, newItem],
-            inventoryAdjustments: [
-              {
-                id: createId('adj'),
-                inventoryItemId: newItem.id,
-                inventoryItemName: newItem.name,
-                type: 'item_add',
-                delta: newItem.stock,
-                unit: newItem.unit,
-                note: 'Item created',
-                createdAt: Date.now(),
-              },
-              ...state.inventoryAdjustments,
-            ],
-            historyEvents: [
-              {
-                id: createId('hist'),
-                domain: 'inventory',
-                kind: 'stock_in',
-                title: `${newItem.name} added`,
-                detail: `${newItem.stock} ${newItem.unit} starting stock`,
-                createdAt: Date.now(),
-              },
-              ...state.historyEvents,
-            ],
-          };
-        }),
+        })(),
       updateInventoryItem: (id, updates, note = 'Manual update') => {
         const currentItem = get().inventory.find((item) => item.id === id);
         if (!currentItem) return;
@@ -1680,7 +1727,8 @@ export const useAppStore = create<AppState>()(
         set((state) => {
           const target = state.inventory.find((item) => item.id === id);
           if (target) {
-            void deleteSupabaseInventoryItem(target.id);
+            void deleteSupabaseInventoryItem({ inventoryItemId: target.id, inventoryItemName: target.name });
+            persistDeletedInventoryIds([...loadDeletedInventoryIds(), target.id]);
           }
           return {
             inventory: state.inventory.filter((item) => item.id !== id),
@@ -2124,101 +2172,29 @@ export const useAppStore = create<AppState>()(
     {
       name: 'aura-cafe-storage',
       partialize: (state) => ({
-        orders: state.orders,
-        receipts: state.receipts,
         clearedOrderIds: state.clearedOrderIds,
         currentOrderId: state.currentOrderId,
-        lastSyncedAt: state.lastSyncedAt,
-        lastSyncSource: state.lastSyncSource,
-        products: state.products,
-        productRecipes: state.productRecipes,
-        inventory: state.inventory,
-        inventoryBatches: state.inventoryBatches,
-        inventoryAdjustments: state.inventoryAdjustments,
-        wasteLogs: state.wasteLogs,
-        historyEvents: state.historyEvents,
-        supplierContacts: state.supplierContacts,
-        supplierRequests: state.supplierRequests,
+        receipts: state.receipts,
         accounts: state.accounts,
       }),
-      merge: (persistedState: any, currentState: AppState) => ({
-        ...currentState,
-        ...persistedState,
-        isAuthenticated: false,
-        userRole: null,
-        currentAccountId: null,
-        receipts: persistedState?.receipts ?? currentState.receipts,
-        clearedOrderIds: persistedState?.clearedOrderIds ?? currentState.clearedOrderIds,
-        lastSyncedAt: persistedState?.lastSyncedAt ?? currentState.lastSyncedAt,
-        lastSyncSource: persistedState?.lastSyncSource ?? currentState.lastSyncSource,
-        products: (persistedState?.products ?? currentState.products).map(ensureProductBarcode),
-        productRecipes: persistedState?.productRecipes ?? currentState.productRecipes,
-        orders: (persistedState?.orders ?? currentState.orders).map((order: any) => ({
-          ...order,
-          paymentMethod: order?.paymentMethod === 'cash' ? 'cash' : 'ewallet',
-        })),
-        inventory: (() => {
-          const sourceInventory = persistedState?.inventory ?? currentState.inventory;
-          const hasLegacyInventory = sourceInventory.some(
-            (item: any) => ['1', '2', '3', '4', '5', '6', '7', '8'].includes(String(item?.id))
-          );
-          const hasCanonicalInventory = sourceInventory.some(
-            (item: any) => String(item?.id ?? '').startsWith('ing-')
-          );
-          const selectedInventory = hasLegacyInventory || !hasCanonicalInventory
-            ? currentState.inventory
-            : sourceInventory;
+      merge: (persistedState: any, currentState: AppState) => {
+        const mergedClearedOrderIds = [...new Set([...(persistedState?.clearedOrderIds ?? []), ...loadClearedOrderIds()])];
 
-          const mergedInventory = [
-            ...selectedInventory,
-            ...currentState.inventory.filter(
-              (item) => !selectedInventory.some((existing: any) => String(existing?.id) === item.id)
-            ),
-          ];
-
-          return mergedInventory.map((item: any) => ({
-            ...ensureInventoryMonthlyCap({
-              ...item,
-              stock: roundTo2(Number(item.stock ?? 0)),
-              reorderLevel: roundTo2(Number(item.reorderLevel ?? item.reorder_level ?? 0)),
-              updatedAt: Number(item.updatedAt ?? item.updated_at ?? Date.now()),
-              monthlyRestockCap: (() => {
-                const capValue = item.monthlyRestockCap ?? item.monthly_restock_cap;
-                if (capValue === undefined || capValue === null || capValue === '') return 0;
-                return roundTo2(Number(capValue));
-              })(),
-            }),
-          }));
-        })(),
-        inventoryBatches: persistedState?.inventoryBatches ?? currentState.inventoryBatches,
-        inventoryAdjustments: (persistedState?.inventoryAdjustments ?? currentState.inventoryAdjustments).map((adj: any) => ({
-          ...adj,
-          delta: roundTo2(Number(adj.delta ?? 0)),
-        })),
-        wasteLogs: (persistedState?.wasteLogs ?? currentState.wasteLogs).map((log: any) => ({
-          ...log,
-          quantity: roundTo2(Number(log.quantity ?? 0)),
-        })),
-        historyEvents: persistedState?.historyEvents ?? currentState.historyEvents,
-        supplierContacts: preferNonEmptyArray(persistedState?.supplierContacts, currentState.supplierContacts).map((contact: any) => ({
-          ...contact,
-          email: String(contact.email ?? '').trim().toLowerCase(),
-          active: Boolean(contact.active ?? true),
-          createdAt: Number(contact.createdAt ?? contact.created_at ?? Date.now()),
-          updatedAt: contact.updatedAt ?? contact.updated_at ? Number(contact.updatedAt ?? contact.updated_at) : undefined,
-        })),
-        supplierRequests: preferNonEmptyArray(persistedState?.supplierRequests, currentState.supplierRequests).map((request: any) => ({
-          ...request,
-          quantity: roundTo2(Number(request.quantity ?? 0)),
-          createdAt: Number(request.createdAt ?? request.created_at ?? Date.now()),
-          updatedAt: request.updatedAt ?? request.updated_at ? Number(request.updatedAt ?? request.updated_at) : undefined,
-        })),
-        accounts: (persistedState?.accounts ?? currentState.accounts).map((acc: any) => ({
-          displayName: acc.role === 'admin' ? 'Cafe Admin' : 'Barista',
-          emailVerified: false,
-          ...acc,
-        })),
-      }),
+        return {
+          ...currentState,
+          isAuthenticated: false,
+          userRole: null,
+          currentAccountId: null,
+          clearedOrderIds: mergedClearedOrderIds.length > 0 ? mergedClearedOrderIds : currentState.clearedOrderIds,
+          currentOrderId: persistedState?.currentOrderId ?? currentState.currentOrderId,
+          receipts: persistedState?.receipts ?? currentState.receipts,
+          accounts: (persistedState?.accounts ?? currentState.accounts).map((acc: any) => ({
+            displayName: acc.role === 'admin' ? 'Cafe Admin' : 'Barista',
+            emailVerified: false,
+            ...acc,
+          })),
+        };
+      },
     }
   )
 );

@@ -1,12 +1,13 @@
 import { useDeferredValue, useMemo, useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { Plus, X, Trash2, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, type Product, type Unit } from '../../store';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ImageWithFallback } from '../figma/ImageWithFallback';
 import { fetchSupabaseProductById, uploadSupabaseProductImage } from '../../lib/supabaseSync';
-import { ExpandableDescription } from '../ui/ExpandableDescription';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../ui/sheet';
+// description will be shown only on demand via per-card toggle
 
 type DraftRecipeLine = {
   inventoryItemId: string;
@@ -148,6 +149,121 @@ export function ProductsView() {
 
     return { blockingErrors, warnings };
   }, [draftRecipe, inventoryById]);
+
+  // Per-card component so each product can manage its own "see more" state
+  const ProductCard = ({ item, idx }: { item: Product; idx: number }) => {
+    const [expanded, setExpanded] = useState(false);
+    const availability = getProductAvailability(item.id);
+    const isOutOfStock = availability.isOutOfStock;
+    const isManual = Boolean(item.isManuallyOutOfStock);
+
+    return (
+      <motion.div
+        key={item.id}
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: Math.min(idx * 0.01, 0.06), duration: 0.14, ease: 'easeOut' }}
+        className={`bg-white/65 backdrop-blur-xl border rounded-2xl p-4 shadow-sm flex flex-col justify-between ${
+          isOutOfStock ? 'border-red-200 bg-red-50/70' : 'border-white/70'
+        }`}
+      >
+        <div className="flex flex-col gap-3 flex-1 min-h-0">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h3 className="font-serif text-lg leading-tight text-[#4D0E13] line-clamp-2">
+                {getProductTitle(item)}
+              </h3>
+              <p className="text-[11px] text-[#4D0E13]/60 mt-1 break-all">{item.id}</p>
+              {isOutOfStock && (
+                <p className="mt-1 text-[11px] font-semibold text-red-700">
+                  {isManual ? 'Manually flagged out of stock' : 'Out of stock from inventory'}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-col items-end gap-2 shrink-0 pt-0.5">
+              <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-[#D8C4AC]/25 text-[#4D0E13]/70 whitespace-nowrap">
+                {item.category}
+              </span>
+              {isOutOfStock && (
+                <span className="text-[10px] font-bold uppercase tracking-[0.12em] px-2.5 py-1 rounded-full bg-red-600 text-white whitespace-nowrap">
+                  Out of stock
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div>
+            {item.description ? (
+              <div>
+                {expanded ? (
+                  <p className="text-sm text-[#4D0E13]/60 mb-2">{item.description}</p>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setExpanded((p) => !p)}
+                  className="mt-2 inline-flex items-center justify-center text-[11px] font-semibold uppercase tracking-[0.18em] transition-colors hover:underline text-[#4D0E13]/60"
+                >
+                  {expanded ? 'See less' : 'See more'}
+                </button>
+              </div>
+            ) : (
+              <p className="text-sm text-[#4D0E13]/60 mb-2">No description.</p>
+            )}
+          </div>
+
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-[#4D0E13]/45 mb-1.5">Mapped Ingredients</p>
+            {item.ingredients && item.ingredients.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {item.ingredients.map((ingredient) => (
+                  <span
+                    key={`${item.id}-${ingredient}`}
+                    className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[#F5EFE6] border border-[#D8C4AC]/45 text-[#4D0E13]/75"
+                  >
+                    {ingredient}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-[#4D0E13]/45">No linked ingredients listed.</p>
+            )}
+          </div>
+
+          <div className="mt-auto pt-4 border-t border-[#D8C4AC]/30 flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold text-[#4D0E13]/50">Barcode: {item.barcode || 'N/A'}</p>
+            </div>
+            {isAdmin && (
+              <div className="flex flex-wrap justify-end gap-2 shrink-0 max-w-[17rem]">
+                <button
+                  onClick={() => setProductOutOfStock(item.id, !isManual, item.outOfStockNote ?? '')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap ${
+                    isManual
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                      : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                  }`}
+                >
+                  {isManual ? 'Clear OOS' : 'Flag OOS'}
+                </button>
+                <button
+                  onClick={() => openEdit(item)}
+                  className="px-3 py-1.5 rounded-lg border border-[#D8C4AC]/50 bg-white/60 text-xs font-semibold text-[#4D0E13] hover:bg-white whitespace-nowrap"
+                >
+                  Edit Map
+                </button>
+                <button
+                  onClick={() => handleDeleteProduct(item)}
+                  className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Trash2 size={12} /> Delete
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </motion.div>
+    );
+  };
 
   const openCreate = () => {
     setEditingProductId(null);
@@ -355,114 +471,7 @@ export function ProductsView() {
       {viewMode === 'cards' ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-5 sm:gap-6 pb-8">
           {filteredProducts.map((item, idx) => (
-            (() => {
-              const availability = getProductAvailability(item.id);
-              const isOutOfStock = availability.isOutOfStock;
-              const isManual = Boolean(item.isManuallyOutOfStock);
-
-              return (
-            <motion.div
-              key={item.id}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: Math.min(idx * 0.01, 0.08), duration: 0.16, ease: 'easeOut' }}
-              className={`bg-white/65 backdrop-blur-xl border rounded-[1.5rem] p-6 shadow-[0_4px_24px_rgba(77,14,19,0.03)] flex min-h-[31rem] flex-col justify-between ${
-                isOutOfStock ? 'border-red-200 bg-red-50/70' : 'border-white/70'
-              }`}
-            >
-              <div className="flex flex-col gap-4 flex-1 min-h-0">
-                <div className="flex items-start justify-between gap-4 min-h-[4.75rem]">
-                  <div className="min-w-0 flex-1">
-                    <h3 className="font-serif text-[1.35rem] leading-tight text-[#4D0E13] min-h-[2.8rem] line-clamp-2">
-                      {getProductTitle(item)}
-                    </h3>
-                    {isOutOfStock && (
-                      <p className="mt-1 text-[11px] font-semibold text-red-700">
-                        {isManual ? 'Manually flagged out of stock' : 'Out of stock from inventory'}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex flex-col items-end gap-2 shrink-0 pt-0.5">
-                    <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-[#D8C4AC]/25 text-[#4D0E13]/70 whitespace-nowrap">
-                      {item.category}
-                    </span>
-                    {isOutOfStock && (
-                      <span className="text-[10px] font-bold uppercase tracking-[0.12em] px-2.5 py-1 rounded-full bg-red-600 text-white whitespace-nowrap">
-                        Out of stock
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="min-h-[4.8rem]">
-                  <ExpandableDescription
-                    id={item.id}
-                    text={item.description}
-                    fallback="No description."
-                    clampLines={3}
-                    wrapperClassName="mb-0"
-                    className="min-h-[4.8rem]"
-                    textClassName="text-sm text-[#4D0E13]/60"
-                    buttonClassName="text-[#4D0E13]/60 hover:text-[#4D0E13]"
-                    fadeClassName="bg-gradient-to-b from-transparent to-white/80"
-                  />
-                </div>
-
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#4D0E13]/45 mb-1.5">Mapped Ingredients</p>
-                {item.ingredients && item.ingredients.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">
-                    {item.ingredients.map((ingredient) => (
-                      <span
-                        key={`${item.id}-${ingredient}`}
-                        className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-[#F5EFE6] border border-[#D8C4AC]/45 text-[#4D0E13]/75"
-                      >
-                        {ingredient}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-[#4D0E13]/45">No linked ingredients listed.</p>
-                )}
-                </div>
-
-                <div className="mt-auto pt-4 border-t border-[#D8C4AC]/30 flex items-start justify-between gap-4">
-                  <div className="min-w-0">
-                    <span className="text-xs font-bold uppercase tracking-wider text-[#4D0E13]/45">Product ID</span>
-                    <p className="text-xs font-semibold text-[#4D0E13]/60 break-all">{item.id}</p>
-                    <p className="text-[11px] font-semibold text-[#4D0E13]/50">Barcode: {item.barcode || 'N/A'}</p>
-                  </div>
-                  {isAdmin && (
-                    <div className="flex flex-wrap justify-end gap-2 shrink-0 max-w-[17rem]">
-                      <button
-                        onClick={() => setProductOutOfStock(item.id, !isManual, item.outOfStockNote ?? '')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold border whitespace-nowrap ${
-                          isManual
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                            : 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                        }`}
-                      >
-                        {isManual ? 'Clear OOS' : 'Flag OOS'}
-                      </button>
-                      <button
-                        onClick={() => openEdit(item)}
-                        className="px-3 py-1.5 rounded-lg border border-[#D8C4AC]/50 bg-white/60 text-xs font-semibold text-[#4D0E13] hover:bg-white whitespace-nowrap"
-                      >
-                        Edit Map
-                      </button>
-                      <button
-                        onClick={() => handleDeleteProduct(item)}
-                        className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700 hover:bg-red-100 inline-flex items-center gap-1 whitespace-nowrap"
-                      >
-                        <Trash2 size={12} /> Delete
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </motion.div>
-              );
-            })()
+            <ProductCard key={item.id} item={item} idx={idx} />
           ))}
 
           {filteredProducts.length === 0 && (
@@ -573,30 +582,22 @@ export function ProductsView() {
         </div>
       )}
 
-      <AnimatePresence>
-        {showEditor && (
-          <>
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50"
-              onClick={() => setShowEditor(false)}
-            />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              transition={{ type: 'spring', stiffness: 300, damping: 30 }}
-              className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100%-1.5rem)] sm:w-full max-w-3xl max-h-[92vh] overflow-y-auto bg-white/90 backdrop-blur-2xl border border-white/70 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl z-50 p-4 sm:p-7"
-            >
-              <div className="flex items-center justify-between mb-5">
-                <h3 className="text-2xl font-serif text-[#4D0E13]">{editingProductId ? 'Edit Product Mapping' : 'Add Product + Mapping'}</h3>
-                <button onClick={() => setShowEditor(false)} className="p-2 hover:bg-[#D8C4AC]/20 rounded-full transition-colors">
-                  <X size={20} className="text-[#4D0E13]/60" />
-                </button>
-              </div>
+      <Sheet open={showEditor} onOpenChange={setShowEditor}>
+        <SheetContent
+          side="right"
+          className="w-full sm:max-w-[46rem] p-0 bg-white/95 backdrop-blur-2xl border-[#D8C4AC]/35 overflow-hidden rounded-l-3xl sm:rounded-l-[2rem]"
+        >
+          <div className="h-full flex flex-col">
+            <SheetHeader className="px-4 sm:px-7 pt-6 pb-4 border-b border-[#D8C4AC]/25 bg-white/75">
+              <SheetTitle className="text-2xl font-serif text-[#4D0E13]">
+                {editingProductId ? 'Edit Product Mapping' : 'Add Product + Mapping'}
+              </SheetTitle>
+              <SheetDescription className="text-sm font-medium text-[#4D0E13]/60">
+                Update the product details and ingredient mapping in one place.
+              </SheetDescription>
+            </SheetHeader>
 
+            <div className="flex-1 overflow-y-auto px-4 sm:px-7 py-5">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-[#4D0E13]/50 mb-2">Product Name</label>
@@ -778,7 +779,7 @@ export function ProductsView() {
                 ))}
               </div>
 
-              <div className="mt-6 flex flex-col sm:flex-row gap-3">
+              <div className="mt-6 flex flex-col sm:flex-row gap-3 pb-2">
                 <button
                   onClick={() => setShowEditor(false)}
                   className="flex-1 px-6 py-3 bg-white/60 text-[#4D0E13] border border-[#D8C4AC]/50 rounded-full font-bold hover:bg-white/80 transition-all"
@@ -792,10 +793,10 @@ export function ProductsView() {
                   Save Product
                 </button>
               </div>
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+            </div>
+          </div>
+        </SheetContent>
+      </Sheet>
 
       <ConfirmDialog
         open={Boolean(pendingDelete)}

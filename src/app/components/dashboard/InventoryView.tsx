@@ -1,7 +1,6 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Plus, Edit2, Trash2, X, AlertCircle, Search } from 'lucide-react';
-import { createPortal } from 'react-dom';
 import { DRINK_ADD_ONS, useAppStore, type InventoryItem, type Unit, type WasteReason } from '../../store';
 import { toast } from 'sonner';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -67,6 +66,18 @@ export function InventoryView() {
     note: '',
     monthlyRestockCap: '1',
   });
+
+  useEffect(() => {
+    try {
+      const focus = window.sessionStorage.getItem('aura-dashboard-inventory-focus');
+      if (focus === 'low-stock') {
+        setActiveTab('Low Stock');
+        window.sessionStorage.removeItem('aura-dashboard-inventory-focus');
+      }
+    } catch {
+      // ignore storage access failures
+    }
+  }, []);
 
   const unitChoices: Unit[] = ['g', 'kg', 'ml', 'L', 'pcs', 'units', 'bottles'];
   const formatStock = (value: number) => value.toFixed(2);
@@ -486,7 +497,8 @@ export function InventoryView() {
     addInventoryItem({
       ...newItem,
       monthlyRestockCap: Number(monthlyCapNum.toFixed(2)),
-      status: newItem.stock <= newItem.reorderLevel ? 'low' : newItem.stock > newItem.reorderLevel * 2 ? 'high' : 'normal'
+      status: newItem.stock <= newItem.reorderLevel ? 'low' : newItem.stock > newItem.reorderLevel * 2 ? 'high' : 'normal',
+      updatedAt: Date.now(),
     });
     toast.success('Item added successfully!', {
       style: { background: '#F5EFE6', color: '#4D0E13', border: '1px solid rgba(77,14,19,0.1)' }
@@ -535,11 +547,12 @@ export function InventoryView() {
               <Plus size={16} /> Add Item
             </button>
           )}
+
         </div>
       </div>
 
       {/* Search + Sort Controls */}
-      <div className="mb-4 grid grid-cols-1 md:grid-cols-[1fr_auto_auto] gap-3 items-center">
+      <div className="mb-4 grid grid-cols-1 md:grid-cols-[1fr_auto_auto_auto] gap-3 items-center">
         <div className="flex items-center gap-2 bg-white/50 border border-[#D8C4AC]/30 rounded-xl px-3.5 py-2.5 backdrop-blur-md">
           <Search size={16} className="text-[#4D0E13]/60" />
           <input
@@ -580,6 +593,7 @@ export function InventoryView() {
             <option value="latest_stock_add">Latest Stock Added</option>
           </select>
         </div>
+
       </div>
 
       <div className="flex overflow-x-auto gap-2 mb-6 hide-scrollbar pb-1">
@@ -880,23 +894,21 @@ export function InventoryView() {
       )}
 
       {/* Add Item Modal */}
-      <AnimatePresence>
-        {showAddModal && (
-          <>
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/40 backdrop-blur-sm z-50"
-              onClick={() => setShowAddModal(false)}
-            />
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              transition={{ type: "spring", stiffness: 300, damping: 30 }}
-              className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100%-1.5rem)] sm:w-full max-w-md max-h-[90vh] overflow-y-auto bg-white/80 backdrop-blur-2xl border border-white/60 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl z-50 p-5 sm:p-8"
-            >
+      {showAddModal ? (
+        <div className="fixed inset-0 z-[260]">
+          <div
+            className="absolute inset-0 bg-white/15 backdrop-blur-xl"
+            onClick={() => setShowAddModal(false)}
+          />
+          <motion.div
+            initial={{ opacity: 0, scale: 0.95, y: 20 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 20 }}
+            transition={{ type: 'spring', stiffness: 300, damping: 30 }}
+            className="fixed top-6 left-1/2 -translate-x-1/2 w-[calc(100%-1.5rem)] sm:w-full max-w-md max-h-[calc(100vh-3rem)] overflow-y-auto bg-white/92 backdrop-blur-2xl border border-white/75 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl p-5 sm:p-8"
+            role="dialog"
+            aria-modal="true"
+          >
               <div className="flex items-center justify-between mb-6">
                 <h3 className="text-2xl font-serif text-[#4D0E13]">Add New Item</h3>
                 <button
@@ -958,7 +970,7 @@ export function InventoryView() {
                     </label>
                     <select
                       value={newItem.unit}
-                      onChange={(e) => setNewItem({ ...newItem, unit: e.target.value })}
+                      onChange={(e) => setNewItem({ ...newItem, unit: e.target.value as Unit })}
                       className="w-full bg-white/50 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50 transition-all"
                     >
                       <option value="kg">kg</option>
@@ -1017,10 +1029,9 @@ export function InventoryView() {
                   Add Item
                 </button>
               </div>
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+          </motion.div>
+        </div>
+      ) : null}
 
       <ConfirmDialog
         open={Boolean(pendingDeleteItem)}
@@ -1035,194 +1046,189 @@ export function InventoryView() {
         }}
       />
 
-      {stockModal.open && stockModal.item && typeof document !== 'undefined' &&
-        createPortal(
-          <div className="fixed inset-0 z-[260]">
-            <div
-              className="absolute inset-0 bg-black/40 backdrop-blur-sm"
-              onClick={closeStockModal}
-            />
-            <div
-              className="absolute top-1/2 left-1/2 z-[261] w-[calc(100%-1.5rem)] sm:w-full max-w-md max-h-[90vh] -translate-x-1/2 -translate-y-1/2 overflow-y-auto bg-white/95 backdrop-blur-2xl border border-white/85 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl p-5 sm:p-8"
-              role="dialog"
-              aria-modal="true"
-            >
-              <div className="flex items-center justify-between mb-5">
-                <h3 className="text-2xl font-serif text-[#4D0E13]">Update Stock</h3>
+      {stockModal.open && stockModal.item ? (
+        <div className="fixed inset-0 z-[260]">
+          <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={closeStockModal} />
+          <div
+            className="absolute top-1/2 left-1/2 z-[261] w-[calc(100%-1.5rem)] sm:w-full max-w-md max-h-[90vh] -translate-x-1/2 -translate-y-1/2 overflow-y-auto bg-white/95 backdrop-blur-2xl border border-white/85 rounded-[1.5rem] sm:rounded-[2rem] shadow-2xl p-5 sm:p-8"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="flex items-center justify-between mb-5">
+              <h3 className="text-2xl font-serif text-[#4D0E13]">Update Stock</h3>
+              <button
+                onClick={closeStockModal}
+                className="p-2 hover:bg-[#D8C4AC]/20 rounded-full transition-colors"
+              >
+                <X size={20} className="text-[#4D0E13]/60" />
+              </button>
+            </div>
+
+            <p className="text-sm text-[#4D0E13]/60 mb-4">Item: <span className="font-semibold text-[#4D0E13]">{stockModal.item.name}</span></p>
+
+            <div className="flex gap-2 mb-4">
+              {(['stock_in', 'correction', 'waste'] as StockAction[]).map((action) => (
                 <button
-                  onClick={closeStockModal}
-                  className="p-2 hover:bg-[#D8C4AC]/20 rounded-full transition-colors"
+                  key={action}
+                  onClick={() => setStockModal((prev) => ({ ...prev, action }))}
+                  className={`px-3 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                    stockModal.action === action
+                      ? 'bg-[#4D0E13] text-[#EEE4DA]'
+                      : 'bg-white/65 text-[#4D0E13]/65 border border-[#D8C4AC]/45 hover:text-[#4D0E13]'
+                  }`}
                 >
-                  <X size={20} className="text-[#4D0E13]/60" />
+                  {action === 'stock_in' ? 'Stock In' : action}
                 </button>
-              </div>
+              ))}
+            </div>
 
-              <p className="text-sm text-[#4D0E13]/60 mb-4">Item: <span className="font-semibold text-[#4D0E13]">{stockModal.item.name}</span></p>
-
-              <div className="flex gap-2 mb-4">
-                {(['stock_in', 'correction', 'waste'] as StockAction[]).map((action) => (
+            {stockModal.action === 'correction' && (
+              <div className="flex gap-2 mb-3">
+                {(['delta', 'set'] as CorrectionMode[]).map((mode) => (
                   <button
-                    key={action}
-                    onClick={() => setStockModal((prev) => ({ ...prev, action }))}
-                    className={`px-3 py-1.5 rounded-full text-[11px] font-bold uppercase tracking-wider transition-colors ${
-                      stockModal.action === action
-                        ? 'bg-[#4D0E13] text-[#EEE4DA]'
-                        : 'bg-white/65 text-[#4D0E13]/65 border border-[#D8C4AC]/45 hover:text-[#4D0E13]'
+                    key={mode}
+                    onClick={() => setStockModal((prev) => ({ ...prev, correctionMode: mode }))}
+                    className={`px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                      stockModal.correctionMode === mode
+                        ? 'bg-[#C8A49F] text-white'
+                        : 'bg-white/65 text-[#4D0E13]/65 border border-[#D8C4AC]/45'
                     }`}
                   >
-                    {action === 'stock_in' ? 'Stock In' : action}
+                    {mode === 'delta' ? 'Add/Subtract' : 'Set Exact'}
                   </button>
                 ))}
               </div>
+            )}
 
-              {stockModal.action === 'correction' && (
-                <div className="flex gap-2 mb-3">
-                  {(['delta', 'set'] as CorrectionMode[]).map((mode) => (
-                    <button
-                      key={mode}
-                      onClick={() => setStockModal((prev) => ({ ...prev, correctionMode: mode }))}
-                      className={`px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider transition-colors ${
-                        stockModal.correctionMode === mode
-                          ? 'bg-[#C8A49F] text-white'
-                          : 'bg-white/65 text-[#4D0E13]/65 border border-[#D8C4AC]/45'
-                      }`}
-                    >
-                      {mode === 'delta' ? 'Add/Subtract' : 'Set Exact'}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {stockModal.action === 'correction' && stockModal.correctionMode === 'delta' && (
-                <div className="flex gap-2 mb-3">
-                  {(['add', 'subtract'] as CorrectionDirection[]).map((direction) => (
-                    <button
-                      key={direction}
-                      onClick={() => setStockModal((prev) => ({ ...prev, correctionDirection: direction }))}
-                      className={`px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider transition-colors ${
-                        stockModal.correctionDirection === direction
-                          ? direction === 'add'
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-red-600 text-white'
-                          : 'bg-white/65 text-[#4D0E13]/65 border border-[#D8C4AC]/45'
-                      }`}
-                    >
-                      {direction === 'add' ? 'Add Stock' : 'Subtract Stock'}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="bg-[#F7F1E9] border border-[#D8C4AC]/45 rounded-xl p-3 mb-3 text-xs">
-                <p className="text-[#4D0E13]/70">Current: <span className="font-bold text-[#4D0E13]">{stockModal.item.stock.toFixed(2)} {stockModal.item.unit}</span></p>
-                <p className="text-[#4D0E13]/70">Projected: <span className="font-bold text-[#4D0E13]">{(projectedStock ?? stockModal.item.stock).toFixed(2)} {stockModal.item.unit}</span></p>
-                <p className="text-[#4D0E13]/70">
-                  Added this month:{' '}
-                  <span className="font-bold text-[#4D0E13]">{getMonthlyRestockTotal(stockModal.item.id).toFixed(2)} {stockModal.item.unit}</span>
-                </p>
-                <p className="text-[#4D0E13]/70">
-                  Monthly cap:{' '}
-                  <span className="font-bold text-[#4D0E13]">{formatMonthlyCap(stockModal.item.monthlyRestockCap, stockModal.item.unit)}</span>
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 mb-3">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-[#4D0E13]/50 mb-2">
-                    {stockModal.action === 'correction' && stockModal.correctionMode === 'set' ? 'Exact Stock' : 'Quantity'}
-                  </label>
-                  {stockModal.action === 'correction' && stockModal.correctionMode === 'set' ? (
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={stockModal.exactStock}
-                      onChange={(e) => setStockModal((prev) => ({ ...prev, exactStock: e.target.value }))}
-                      className="w-full bg-white/60 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50"
-                    />
-                  ) : (
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={stockModal.quantity}
-                      onChange={(e) => setStockModal((prev) => ({ ...prev, quantity: e.target.value }))}
-                      className="w-full bg-white/60 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50"
-                    />
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-[#4D0E13]/50 mb-2">Unit</label>
-                  <select
-                    value={stockModal.unit}
-                    onChange={(e) => setStockModal((prev) => ({ ...prev, unit: e.target.value as Unit }))}
-                    className="w-full bg-white/60 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50"
+            {stockModal.action === 'correction' && stockModal.correctionMode === 'delta' && (
+              <div className="flex gap-2 mb-3">
+                {(['add', 'subtract'] as CorrectionDirection[]).map((direction) => (
+                  <button
+                    key={direction}
+                    onClick={() => setStockModal((prev) => ({ ...prev, correctionDirection: direction }))}
+                    className={`px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                      stockModal.correctionDirection === direction
+                        ? direction === 'add'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-red-600 text-white'
+                        : 'bg-white/65 text-[#4D0E13]/65 border border-[#D8C4AC]/45'
+                    }`}
                   >
-                    {unitChoices.map((u) => (
-                      <option key={u} value={u}>{u}</option>
-                    ))}
-                  </select>
-                </div>
+                    {direction === 'add' ? 'Add Stock' : 'Subtract Stock'}
+                  </button>
+                ))}
               </div>
+            )}
 
-              <div className="mb-3">
-                <label className="block text-xs font-bold uppercase tracking-wider text-[#4D0E13]/50 mb-2">Max Restock Per Month</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={stockModal.monthlyRestockCap}
-                  onChange={(e) => setStockModal((prev) => ({ ...prev, monthlyRestockCap: e.target.value }))}
-                  className="w-full bg-white/60 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50"
-                />
-              </div>
+            <div className="bg-[#F7F1E9] border border-[#D8C4AC]/45 rounded-xl p-3 mb-3 text-xs">
+              <p className="text-[#4D0E13]/70">Current: <span className="font-bold text-[#4D0E13]">{stockModal.item.stock.toFixed(2)} {stockModal.item.unit}</span></p>
+              <p className="text-[#4D0E13]/70">Projected: <span className="font-bold text-[#4D0E13]">{(projectedStock ?? stockModal.item.stock).toFixed(2)} {stockModal.item.unit}</span></p>
+              <p className="text-[#4D0E13]/70">
+                Added this month:{' '}
+                <span className="font-bold text-[#4D0E13]">{getMonthlyRestockTotal(stockModal.item.id).toFixed(2)} {stockModal.item.unit}</span>
+              </p>
+              <p className="text-[#4D0E13]/70">
+                Monthly cap:{' '}
+                <span className="font-bold text-[#4D0E13]">{formatMonthlyCap(stockModal.item.monthlyRestockCap, stockModal.item.unit)}</span>
+              </p>
+            </div>
 
-              {stockModal.action === 'waste' && (
-                <div className="mb-3">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-[#4D0E13]/50 mb-2">Reason</label>
-                  <select
-                    value={stockModal.reason}
-                    onChange={(e) => setStockModal((prev) => ({ ...prev, reason: e.target.value as WasteReason }))}
+            <div className="grid grid-cols-2 gap-3 mb-3">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#4D0E13]/50 mb-2">
+                  {stockModal.action === 'correction' && stockModal.correctionMode === 'set' ? 'Exact Stock' : 'Quantity'}
+                </label>
+                {stockModal.action === 'correction' && stockModal.correctionMode === 'set' ? (
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={stockModal.exactStock}
+                    onChange={(e) => setStockModal((prev) => ({ ...prev, exactStock: e.target.value }))}
                     className="w-full bg-white/60 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50"
-                  >
-                    <option value="expired">Expired</option>
-                    <option value="spillage">Spillage</option>
-                    <option value="damage">Damage</option>
-                    <option value="overproduction">Overproduction</option>
-                    <option value="other">Other</option>
-                  </select>
-                </div>
-              )}
-
-              <div className="mb-5">
-                <label className="block text-xs font-bold uppercase tracking-wider text-[#4D0E13]/50 mb-2">Note (optional)</label>
-                <textarea
-                  value={stockModal.note}
-                  onChange={(e) => setStockModal((prev) => ({ ...prev, note: e.target.value }))}
-                  rows={3}
-                  className="w-full bg-white/60 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50"
-                  placeholder="Add context for this stock update"
-                />
+                  />
+                ) : (
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={stockModal.quantity}
+                    onChange={(e) => setStockModal((prev) => ({ ...prev, quantity: e.target.value }))}
+                    className="w-full bg-white/60 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50"
+                  />
+                )}
               </div>
-
-              <div className="flex gap-3">
-                <button
-                  onClick={closeStockModal}
-                  className="flex-1 px-6 py-3 bg-white/60 text-[#4D0E13] border border-[#D8C4AC]/50 rounded-full font-bold hover:bg-white/80 transition-all"
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#4D0E13]/50 mb-2">Unit</label>
+                <select
+                  value={stockModal.unit}
+                  onChange={(e) => setStockModal((prev) => ({ ...prev, unit: e.target.value as Unit }))}
+                  className="w-full bg-white/60 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50"
                 >
-                  Cancel
-                </button>
-                <button
-                  onClick={submitStockModal}
-                  className="flex-1 px-6 py-3 bg-[#4D0E13] text-white rounded-full font-bold hover:bg-[#3a0a0e] transition-all shadow-md active:scale-95"
-                >
-                  Save Update
-                </button>
+                  {unitChoices.map((u) => (
+                    <option key={u} value={u}>{u}</option>
+                  ))}
+                </select>
               </div>
             </div>
-          </div>,
-          document.body
-        )}
+
+            <div className="mb-3">
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#4D0E13]/50 mb-2">Max Restock Per Month</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={stockModal.monthlyRestockCap}
+                onChange={(e) => setStockModal((prev) => ({ ...prev, monthlyRestockCap: e.target.value }))}
+                className="w-full bg-white/60 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50"
+              />
+            </div>
+
+            {stockModal.action === 'waste' && (
+              <div className="mb-3">
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#4D0E13]/50 mb-2">Reason</label>
+                <select
+                  value={stockModal.reason}
+                  onChange={(e) => setStockModal((prev) => ({ ...prev, reason: e.target.value as WasteReason }))}
+                  className="w-full bg-white/60 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50"
+                >
+                  <option value="expired">Expired</option>
+                  <option value="spillage">Spillage</option>
+                  <option value="damage">Damage</option>
+                  <option value="overproduction">Overproduction</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+            )}
+
+            <div className="mb-5">
+              <label className="block text-xs font-bold uppercase tracking-wider text-[#4D0E13]/50 mb-2">Note (optional)</label>
+              <textarea
+                value={stockModal.note}
+                onChange={(e) => setStockModal((prev) => ({ ...prev, note: e.target.value }))}
+                rows={3}
+                className="w-full bg-white/60 border border-[#D8C4AC]/50 rounded-xl px-4 py-3 text-[#4D0E13] focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50"
+                placeholder="Add context for this stock update"
+              />
+            </div>
+
+            <div className="flex gap-3">
+              <button
+                onClick={closeStockModal}
+                className="flex-1 px-6 py-3 bg-white/60 text-[#4D0E13] border border-[#D8C4AC]/50 rounded-full font-bold hover:bg-white/80 transition-all"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={submitStockModal}
+                className="flex-1 px-6 py-3 bg-[#4D0E13] text-white rounded-full font-bold hover:bg-[#3a0a0e] transition-all shadow-md active:scale-95"
+              >
+                Save Update
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

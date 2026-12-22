@@ -4,9 +4,31 @@ import { BellRing, Clock3, Coffee, PackageCheck } from 'lucide-react';
 import { useParams } from 'react-router';
 import { useAppStore } from '../store';
 import { fetchPublicOrderBoard, type PublicOrderBoardEntry } from '../lib/supabaseSync';
-import { subscribePublicOrderRealtime } from '../lib/supabaseRealtime';
+import { subscribePublicOrderRealtime, type PublicOrderRealtimeChange } from '../lib/supabaseRealtime';
+import { isBlockedQueueOrder } from '../utils/orderFilters';
 
 const MAX_QUEUE_DISPLAY = 10;
+
+const toBoardEntry = (row: PublicOrderRealtimeChange['new'] | PublicOrderRealtimeChange['old']): PublicOrderBoardEntry | null => {
+  const id = String(row?.id ?? '').trim();
+  const orderNumber = String(row?.order_number ?? '').trim();
+  const status = row?.status;
+  const orderType = row?.order_type;
+  const paymentMethod = row?.payment_method;
+
+  if (!id || !orderNumber || !status || !orderType || !paymentMethod) return null;
+
+  return {
+    id,
+    orderNumber,
+    status: status as PublicOrderBoardEntry['status'],
+    orderType,
+    paymentMethod,
+    total: Number(row?.total ?? 0),
+    estimatedTime: Number(row?.estimated_time ?? 0),
+    createdAt: row?.created_at ? new Date(row.created_at).getTime() : Date.now(),
+  };
+};
 
 // Simple beep sound for ready orders
 const playReadySound = () => {
@@ -40,16 +62,18 @@ export function OrderTracking() {
 
   const fallbackOrders = useMemo(
     () =>
-      storeOrders.map((order) => ({
-        id: order.id,
-        orderNumber: order.orderNumber,
-        status: order.status,
-        orderType: order.orderType,
-        paymentMethod: order.paymentMethod,
-        total: order.total,
-        estimatedTime: order.estimatedTime,
-        createdAt: order.createdAt,
-      })),
+      storeOrders
+        .filter((order) => !isBlockedQueueOrder(order))
+        .map((order) => ({
+          id: order.id,
+          orderNumber: order.orderNumber,
+          status: order.status,
+          orderType: order.orderType,
+          paymentMethod: order.paymentMethod,
+          total: order.total,
+          estimatedTime: order.estimatedTime,
+          createdAt: order.createdAt,
+        })),
     [storeOrders]
   );
 
@@ -62,7 +86,7 @@ export function OrderTracking() {
       const requestId = ++requestSequence;
       const rows = await fetchPublicOrderBoard().catch(() => null);
       if (!active || !rows || requestId !== requestSequence) return;
-      setLiveOrders(rows);
+      setLiveOrders(rows.filter((order) => !isBlockedQueueOrder(order)));
 
       // Play sound notification when new ready orders appear
       const readyOrders = rows.filter((order) => order.status === 'ready');
@@ -82,11 +106,72 @@ export function OrderTracking() {
       }, 120);
     };
 
+    const applyRealtimeChange = (change?: PublicOrderRealtimeChange) => {
+      if (!active || !change) {
+        scheduleRefresh();
+        return;
+      }
+
+      const changedId = String(change.new?.id ?? change.old?.id ?? '').trim();
+      if (!changedId) {
+        scheduleRefresh();
+        return;
+      }
+
+      setLiveOrders((prev) => {
+        const next = [...prev];
+        const existingIndex = next.findIndex((order) => order.id === changedId);
+
+        if (change.eventType === 'DELETE') {
+          if (existingIndex >= 0) {
+            next.splice(existingIndex, 1);
+          }
+          return next;
+        }
+
+        const mapped = toBoardEntry(change.new);
+        if (!mapped || isBlockedQueueOrder(mapped)) {
+          if (existingIndex >= 0) {
+            next.splice(existingIndex, 1);
+          }
+          return next;
+        }
+
+        if (existingIndex >= 0) {
+          next[existingIndex] = {
+            ...next[existingIndex],
+            ...mapped,
+          };
+        } else {
+          next.push(mapped);
+        }
+
+        next.sort((a, b) => a.createdAt - b.createdAt);
+
+        const readyCount = next.filter((order) => order.status === 'ready').length;
+        if (readyCount > previousReadyCount.current) {
+          playReadySound();
+        }
+        previousReadyCount.current = readyCount;
+
+        return next;
+      });
+    };
+
+    const onAppSync = (event: Event) => {
+      const reason = (event as CustomEvent<{ reason?: string }>).detail?.reason ?? 'manual';
+      if (reason.startsWith('order-')) {
+        scheduleRefresh();
+      }
+    };
+
     void refreshOrders();
-    const unsubscribeRealtime = subscribePublicOrderRealtime(scheduleRefresh);
+    const unsubscribeRealtime = subscribePublicOrderRealtime(applyRealtimeChange);
     const timer = window.setInterval(() => {
       void refreshOrders();
     }, 5000);
+
+    window.addEventListener('aura-cafe-sync', onAppSync as EventListener);
 
     return () => {
       active = false;
@@ -95,6 +180,7 @@ export function OrderTracking() {
       }
       unsubscribeRealtime();
       window.clearInterval(timer);
+      window.removeEventListener('aura-cafe-sync', onAppSync as EventListener);
     };
   }, []);
 
@@ -103,7 +189,7 @@ export function OrderTracking() {
     return () => window.clearInterval(timer);
   }, []);
 
-  const orders = liveOrders.length > 0 ? liveOrders : fallbackOrders;
+  const orders = liveOrders.length > 0 ? liveOrders.filter((order) => !isBlockedQueueOrder(order)) : fallbackOrders;
 
   // Limit queue display to MAX_QUEUE_DISPLAY per status
   const preparing = orders

@@ -156,6 +156,11 @@ export const fetchUserRoleFromProfiles = async (userId: string, accessToken: str
       throw new Error('Supabase is not configured');
     }
 
+    // Avoid noisy profiles requests when role is already present in auth metadata.
+    if (metadataRole && ['admin', 'cashier', 'kitchen', 'supplier'].includes(String(metadataRole))) {
+      return metadataRole as 'admin' | 'cashier' | 'kitchen' | 'supplier';
+    }
+
     const response = await fetch(`${SUPABASE_URL}/rest/v1/profiles?id=eq.${userId}&select=role`, {
       method: 'GET',
       headers: {

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAppStore, type Product } from '../store';
 import { Minus, Plus, Search, SlidersHorizontal, Sparkles } from 'lucide-react';
@@ -7,6 +7,13 @@ import { ImageWithFallback } from '../components/figma/ImageWithFallback';
 import { DrinkCustomizationModal } from '../components/DrinkCustomizationModal';
 import type { DrinkCustomization } from '../store';
 import { ExpandableDescription } from '../components/ui/ExpandableDescription';
+import { Footer } from '../components/Footer';
+
+/* ─── font-role constants (matches theme.css) ─────────────────────────────── */
+const F_DISPLAY = 'Poppins';   // main headings
+const F_SCRIPT = 'Allura';    // tagline & handwritten notes
+const F_BODY = 'Inter';     // body paragraphs
+const F_PRODUCT = 'Poppins';   // product names
 
 const CATEGORY_ORDER = ['Pastry', 'Beverage', 'Rice Meal', 'Merchandise'] as const;
 
@@ -29,10 +36,36 @@ const normalizeCategory = (category: string) => {
   return category;
 };
 
+interface SortOption {
+  label: string;
+  value: 'none' | 'price-low' | 'price-high' | 'name-asc' | 'name-desc' | 'popular';
+}
+
+const SortOption: React.FC<{ label: string; value: string; currentSort: string; onClick: () => void }> = ({
+  label,
+  value,
+  currentSort,
+  onClick,
+}) => (
+  <button
+    onClick={onClick}
+    className={`w-full px-4 py-2.5 rounded-xl text-sm transition-all text-left flex items-center justify-between ${currentSort === value
+        ? 'bg-[#2D1B13]/10 text-[#2D1B13] font-semibold'
+        : 'text-[#2D1B13]/60 hover:text-[#2D1B13] hover:bg-[#2D1B13]/5'
+      }`}
+  >
+    <span>{label}</span>
+    {currentSort === value && <span className="text-[#2D1B13] font-bold">✓</span>}
+  </button>
+);
+
 export function Menu() {
   const [activeCategory, setActiveCategory] = useState('All Items');
   const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState<'none' | 'price-low' | 'price-high' | 'name-asc' | 'name-desc' | 'popular'>('none');
+  const [sortDropdownOpen, setSortDropdownOpen] = useState(false);
   const [customizingProduct, setCustomizingProduct] = useState<(Product & { displayName: string }) | null>(null);
+  const sortDropdownRef = useRef<HTMLDivElement>(null);
   const { addToCart, cart, updateQuantity, products, getProductAvailability } = useAppStore();
 
   const categorizedProducts = products.map((item) => ({
@@ -83,11 +116,33 @@ export function Menu() {
     updateQuantity(target.cartItemId, target.quantity - 1);
   };
 
-  const filteredItems = categorizedProducts.filter((item) => {
+  let filteredItems = categorizedProducts.filter((item) => {
     const matchesCategory = activeCategory === 'All Items' || item.displayCategory === activeCategory;
     const matchesSearch = item.displayName.toLowerCase().includes(search.toLowerCase());
     return matchesCategory && matchesSearch;
   });
+
+  // Apply sorting
+  if (sortBy !== 'none') {
+    filteredItems = [...filteredItems].sort((a, b) => {
+      switch (sortBy) {
+        case 'price-low':
+          return a.price - b.price;
+        case 'price-high':
+          return b.price - a.price;
+        case 'name-asc':
+          return a.displayName.localeCompare(b.displayName);
+        case 'name-desc':
+          return b.displayName.localeCompare(a.displayName);
+        case 'popular':
+          return 0; // Would need actual popularity data
+        default:
+          return 0;
+      }
+    });
+  }
+
+  const gridItems = filteredItems;
 
   const renderProductLayer = (item: typeof categorizedProducts[number]) => {
     const initials = item.displayName
@@ -102,141 +157,247 @@ export function Menu() {
         <ImageWithFallback
           src={item.image}
           alt={item.displayName}
-          className="w-full h-full object-cover rounded-full"
+          className="w-full h-full object-cover"
         />
       );
     }
 
     return (
-      <div className="w-full h-full rounded-full bg-gradient-to-br from-[#EADDD1] via-[#F5EFE6] to-[#D8C4AC] flex items-center justify-center text-[#4D0E13] font-serif text-2xl font-bold shadow-inner">
+      <div className="w-full h-full bg-gradient-to-br from-[#EADDD1] via-[#F5EFE6] to-[#D8C4AC] flex items-center justify-center text-[#4D0E13] font-serif text-2xl font-bold shadow-inner">
         {initials || '•'}
       </div>
     );
   };
 
   return (
-    <div className="container mx-auto px-6 max-w-7xl pt-4 pb-20">
-      <div className="mb-10 flex flex-col gap-2">
-        <h1 className="text-4xl md:text-5xl font-serif text-[#4D0E13] tracking-tight">Our Menu</h1>
-        <p className="text-[#4D0E13]/60 text-sm font-medium">Handcrafted with love, made for you.</p>
+    <div className="relative min-h-screen bg-[#F4EBE1] overflow-hidden">
+      {/* BACKGROUND — fixed with overlay gradient */}
+      <div className="fixed inset-0 w-full h-full bg-cover bg-center z-0">
+        <div className="absolute inset-0 bg-gradient-to-b from-[#F4EBE1]/85 via-[#F4EBE1]/75 to-[#F4EBE1]/85" />
       </div>
 
-      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 mb-10 border-b border-[#D8C4AC]/30 pb-6">
-        <div className="flex flex-wrap gap-2">
-          {categories.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => setActiveCategory(cat)}
-              className={`px-5 py-2 rounded-full text-xs font-semibold transition-all ${
-                activeCategory === cat
-                  ? 'bg-[#4D0E13] text-[#F5EFE6] shadow-md'
-                  : 'bg-transparent text-[#4D0E13]/60 hover:text-[#4D0E13] hover:bg-[#D8C4AC]/20 border border-[#D8C4AC]/40'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
+      <div className="relative z-10 container mx-auto px-6 max-w-7xl pt-4 pb-32">
+        {/* HEADER */}
+        <div className="mb-10 flex flex-col gap-2">
+          <h1
+            style={{
+              fontFamily: F_DISPLAY,
+              fontWeight: 800,
+              fontSize: 'clamp(2.5rem, 5vw, 4rem)',
+              color: '#2D1B13',
+              letterSpacing: '-0.01em',
+            }}
+          >
+            Our Menu
+          </h1>
+          <p style={{ fontFamily: F_BODY, fontWeight: 400, fontSize: '0.85rem', color: '#2D1B13' }} className="opacity-60">
+            Handcrafted with love, made for you.
+          </p>
         </div>
 
-        <div className="flex items-center gap-3 w-full lg:w-auto">
-          <div className="relative w-full lg:w-64">
-            <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-[#4D0E13]/40" size={16} />
-            <input
-              type="text"
-              placeholder="Search menu..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full bg-white/60 backdrop-blur-sm border border-[#D8C4AC]/50 rounded-full py-2.5 pl-10 pr-4 text-sm focus:outline-none focus:ring-2 focus:ring-[#C8A49F]/50 transition-all text-[#4D0E13] placeholder-[#4D0E13]/40 shadow-sm"
-            />
+        {/* FILTER & SEARCH BAR */}
+        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 mb-8 pb-6">
+          {/* Category filters — glassmorphic */}
+          <div className="flex flex-wrap gap-2 w-full lg:w-auto">
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setActiveCategory(cat)}
+                className={`px-4 py-2 rounded-full text-xs font-semibold transition-all backdrop-blur-xl border ${activeCategory === cat
+                    ? 'bg-gradient-to-br from-[#2D1B13]/50 to-[#2D1B13]/35 text-[#F5EFE6] border-white/40 shadow-[0_8px_32px_0_rgba(45,27,19,0.12),inset_0_1px_0_0_rgba(255,255,255,0.3)]'
+                    : 'bg-gradient-to-br from-white/30 via-white/20 to-white/10 text-[#2D1B13]/60 hover:text-[#2D1B13] border-white/25 hover:from-white/40 hover:via-white/30 hover:to-white/20'
+                  }`}
+              >
+                {cat}
+              </button>
+            ))}
           </div>
-          <button className="p-2.5 bg-white/60 border border-[#D8C4AC]/50 rounded-full text-[#4D0E13]/60 hover:text-[#4D0E13] shadow-sm transition-colors">
-            <SlidersHorizontal size={18} />
-          </button>
-        </div>
-      </div>
 
-      <div className="mt-4 grid grid-cols-1 gap-x-8 gap-y-20 sm:grid-cols-2 lg:grid-cols-3 xl:gap-x-10 xl:gap-y-24">
-        <AnimatePresence mode="popLayout">
-          {filteredItems.length === 0 ? (
-            <div className="col-span-full py-20 flex flex-col items-center justify-center text-[#4D0E13]/40">
-              <Search size={48} className="mb-4 opacity-50" strokeWidth={1} />
-              <p className="text-xl font-serif italic">No items found in this category</p>
+          {/* Search & Sort */}
+          <div className="flex items-center gap-3 w-full lg:w-auto">
+            <div className="relative flex-1 lg:flex-none">
+              <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-[#2D1B13]/40" size={16} />
+              <input
+                type="text"
+                placeholder="Search..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="bg-gradient-to-br from-white/35 via-white/25 to-white/15 backdrop-blur-xl border border-white/40 rounded-full py-2.5 pl-10 pr-4 text-sm focus:outline-none focus:ring-2 focus:ring-white/50 transition-all text-[#2D1B13] placeholder-[#2D1B13]/40 shadow-[0_8px_32px_0_rgba(245,239,230,0.1)] w-full lg:w-64"
+              />
             </div>
-          ) : (
-            filteredItems.map((item, i) => {
+
+            {/* Sort Dropdown */}
+            <div className="relative" ref={sortDropdownRef}>
+              <button
+                onClick={() => setSortDropdownOpen(!sortDropdownOpen)}
+                className={`p-2.5 rounded-full shadow-sm transition-all backdrop-blur-xl border relative overflow-hidden ${sortDropdownOpen || sortBy !== 'none'
+                    ? 'text-[#2D1B13] bg-gradient-to-br from-white/40 via-white/30 to-white/20 border-white/30 shadow-[0_8px_32px_0_rgba(45,27,19,0.12),inset_0_1px_0_0_rgba(255,255,255,0.3)]'
+                    : 'text-[#2D1B13]/60 hover:text-[#2D1B13] bg-gradient-to-br from-white/30 via-white/20 to-white/10 border-white/25 hover:from-white/40 hover:via-white/30 hover:to-white/20'
+                  }`}
+              >
+                <SlidersHorizontal size={18} />
+              </button>
+
+              <AnimatePresence>
+                {sortDropdownOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -10, scale: 0.95 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -10, scale: 0.95 }}
+                    transition={{ duration: 0.2 }}
+                    className="absolute right-0 mt-2 w-56 bg-gradient-to-br from-white/50 via-white/40 to-white/30 backdrop-blur-2xl border border-white/40 rounded-2xl shadow-[0_16px_40px_rgba(45,27,19,0.15),inset_0_1px_0_0_rgba(255,255,255,0.4)] overflow-hidden z-50"
+                  >
+                    <div className="p-2">
+                      <SortOption
+                        label="Default"
+                        value="none"
+                        currentSort={sortBy}
+                        onClick={() => {
+                          setSortBy('none');
+                          setSortDropdownOpen(false);
+                        }}
+                      />
+                      <SortOption
+                        label="Price: Low to High"
+                        value="price-low"
+                        currentSort={sortBy}
+                        onClick={() => {
+                          setSortBy('price-low');
+                          setSortDropdownOpen(false);
+                        }}
+                      />
+                      <SortOption
+                        label="Price: High to Low"
+                        value="price-high"
+                        currentSort={sortBy}
+                        onClick={() => {
+                          setSortBy('price-high');
+                          setSortDropdownOpen(false);
+                        }}
+                      />
+                      <SortOption
+                        label="Name: A to Z"
+                        value="name-asc"
+                        currentSort={sortBy}
+                        onClick={() => {
+                          setSortBy('name-asc');
+                          setSortDropdownOpen(false);
+                        }}
+                      />
+                      <SortOption
+                        label="Name: Z to A"
+                        value="name-desc"
+                        currentSort={sortBy}
+                        onClick={() => {
+                          setSortBy('name-desc');
+                          setSortDropdownOpen(false);
+                        }}
+                      />
+                      <SortOption
+                        label="Most Popular"
+                        value="popular"
+                        currentSort={sortBy}
+                        onClick={() => {
+                          setSortBy('popular');
+                          setSortDropdownOpen(false);
+                        }}
+                      />
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+        </div>
+
+        {/* MENU GRID */}
+        <div className="mt-3 grid grid-cols-1 gap-x-6 gap-y-14 sm:grid-cols-2 lg:grid-cols-3 lg:gap-y-16">
+          <AnimatePresence mode="popLayout">
+            {gridItems.map((item, i) => {
               const availability = getProductAvailability(item.id);
               const isOutOfStock = availability.isOutOfStock;
 
               return (
                 <motion.div
                   key={item.id}
-                  layout
-                  initial={{ opacity: 0, scale: 0.96, y: 16 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.96, y: -16 }}
-                  transition={{ duration: 0.35, delay: i * 0.04 }}
-                  className={`relative flex flex-col items-center pt-8 transition-all duration-500 hover:-translate-y-1 sm:pt-9 ${
-                    isOutOfStock ? 'opacity-70 grayscale-[0.15]' : ''
-                  }`}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{
+                    duration: 0.3,
+                    delay: i * 0.03
+                  }}
+                  className={`relative flex flex-col items-center pt-10 transition-all duration-500 hover:-translate-y-1 sm:pt-11 ${isOutOfStock ? 'opacity-70' : ''
+                    }`}
                 >
-                  <div className="absolute left-1/2 -top-7 z-20 h-32 w-32 -translate-x-1/2 rounded-full overflow-hidden ring-1 ring-white/65 shadow-[0_10px_20px_rgba(77,14,19,0.15)] sm:h-36 sm:w-36">
-                    <div className="h-full w-full bg-gradient-to-br from-[#EADDD1]/35 via-[#F5EFE6]/55 to-[#F8F2EA]/45">
+                  {/* PRODUCT IMAGE — floating with dramatic shadows */}
+                  <div className="absolute left-1/2 -top-12 z-20 h-48 w-48 -translate-x-1/2 sm:h-56 sm:w-56 group-hover:scale-105 transition-transform duration-500">
+                    <div className="relative h-full w-full">
+                      {/* Circular soft shadows beneath product image for subtle lift */}
+                      <div className="absolute left-1/2 top-3/4 w-36 h-20 -translate-x-1/2 rounded-full blur-lg bg-[#2D1B13]/10" />
+                      <div className="absolute left-1/2 top-3/4 w-44 h-24 -translate-x-1/2 rounded-full blur-md bg-[#D4BCA8]/8" />
                       {renderProductLayer(item)}
                     </div>
                   </div>
 
-                  <div className="group relative flex w-full min-h-[286px] flex-col rounded-[1.45rem] border border-white/68 bg-[linear-gradient(155deg,rgba(245,239,230,0.58),rgba(255,255,255,0.3))] px-4 pb-4 pt-[4.9rem] shadow-[0_16px_30px_rgba(77,14,19,0.1)] backdrop-blur-xl transition-all duration-500 hover:shadow-[0_20px_36px_rgba(77,14,19,0.16)] sm:min-h-[300px] sm:px-5 sm:pt-[5.3rem]">
+                  {/* CARD BODY — 3 fixed zones: heading, content, footer */}
+                  <div className="group relative flex w-full min-h-[380px] flex-col rounded-[1.6rem] border border-white/70 bg-white/60 px-4 pb-4 pt-[7.4rem] shadow-[0_14px_30px_rgba(77,14,19,0.08)] backdrop-blur-xl transition-all duration-500 hover:shadow-[0_18px_36px_rgba(77,14,19,0.12)] sm:min-h-[400px] sm:px-5 sm:pb-4.5 sm:pt-[8.2rem]">
                     {isOutOfStock && (
                       <div className="absolute right-4 top-4 rounded-full bg-red-600 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-white shadow-md">
                         Out of stock
                       </div>
                     )}
 
-                    <div className="mb-2 min-h-[56px] text-center">
-                      <h3 className="font-serif text-[1.04rem] font-semibold leading-tight text-[#4D0E13] sm:text-[1.1rem]">
+                    {/* Zone 1: Title + Meta */}
+                    <div className="mb-1.5 text-center pt-3">
+                      <h3 style={{ fontFamily: F_PRODUCT, fontWeight: 600, fontSize: 'clamp(1rem, 2.5vw, 1.22rem)', lineHeight: 1.3 }} className="text-[#2D1B13] break-words">
                         {item.displayName}
                       </h3>
-                      <p className="mt-1 text-[9px] font-semibold uppercase tracking-[0.1em] text-[#4D0E13]/52">
+                      <p style={{ fontFamily: F_BODY, fontWeight: 600, fontSize: '10px', letterSpacing: '0.1em', textTransform: 'uppercase' }} className="mt-1 text-[#2D1B13]/45">
                         {item.displayCategory}
                       </p>
                     </div>
 
-                    <div className="min-h-[48px] flex-1">
+                    {/* Zone 2: Description */}
+                    <div className="flex-shrink-0 min-h-[84px]">
                       <ExpandableDescription
                         id={item.id}
                         text={item.description}
                         fallback="No description."
-                        clampLines={3}
-                        wrapperClassName="min-h-[4.75rem]"
-                        textClassName="text-[12px] text-[#4D0E13]/68 sm:text-[0.8rem]"
-                        buttonClassName="text-[#4D0E13]/58 hover:text-[#4D0E13]"
-                        fadeClassName="bg-gradient-to-b from-transparent to-[#F5EFE6]/95"
+                        clampLines={2}
+                        wrapperClassName="min-h-[5rem]"
+                        paragraphClassName="text-justify"
+                        textClassName="text-[#2D1B13]/62 sm:text-[0.83rem]"
+                        buttonClassName="text-[#2D1B13]/70 hover:text-[#2D1B13]"
+                        fadeClassName=""
                       />
                     </div>
 
-                    <div className="mt-3.5 border-t border-[#D8C4AC]/45 pt-3">
-                      <div className="mb-2 flex items-center justify-between gap-3">
-                        <span className="font-serif text-[1.45rem] font-bold whitespace-nowrap text-[#4D0E13] sm:text-[1.6rem]">
+                    {/* Zone 3: Footer */}
+                    <div className="mt-auto border-t border-[#D4BCA8]/45 pt-3.5">
+                      <div className="mb-2.5 flex items-center justify-between gap-3">
+                        <span style={{ fontFamily: F_DISPLAY, fontWeight: 700, fontSize: 'clamp(1.1rem, 3vw, 1.34rem)' }} className="whitespace-nowrap text-[#2D1B13] sm:text-[1.34rem]">
                           ₱ {item.price}
                         </span>
-                        <div className="flex items-center gap-2 rounded-full border border-[#D8C4AC]/60 bg-white/45 px-2 py-1.5 backdrop-blur-md">
+                        {/* +/- QUANTITY BUTTONS */}
+                        <div className="flex items-center gap-2 rounded-full border border-[#D4BCA8]/60 bg-white/45 px-2 py-1.5 backdrop-blur-md">
                           <button
                             onClick={() => handleDecrease(item)}
-                            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#D8C4AC]/65 bg-white/75 text-[#4D0E13] transition-colors hover:bg-white"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#D4BCA8]/65 bg-white/75 text-[#2D1B13] transition-colors hover:bg-white"
                             aria-label={`Decrease ${item.displayName}`}
                           >
-                            <Minus size={17} />
+                            <Minus size={15} />
                           </button>
-                          <span className="min-w-[2ch] text-center text-lg font-bold text-[#4D0E13]">
+                          <span className="min-w-[1.5ch] text-center text-base font-bold text-[#2D1B13]">
                             {getItemQuantity(item.id)}
                           </span>
                           <button
                             onClick={() => handleAdd(item)}
                             disabled={isOutOfStock}
-                            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#4D0E13]/70 bg-[#4D0E13] text-white transition-colors hover:bg-[#3a0a0e] disabled:cursor-not-allowed disabled:opacity-40"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#2D1B13]/70 bg-[#2D1B13] text-white transition-colors hover:bg-[#3a0a0e] disabled:cursor-not-allowed disabled:opacity-40"
                             aria-label={`Increase ${item.displayName}`}
                           >
-                            <Plus size={17} />
+                            <Plus size={15} />
                           </button>
                         </div>
                       </div>
@@ -246,7 +407,7 @@ export function Menu() {
                           <button
                             onClick={() => setCustomizingProduct(item)}
                             disabled={isOutOfStock}
-                            className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#4D0E13]/75 transition-colors hover:text-[#4D0E13] disabled:cursor-not-allowed disabled:opacity-40"
+                            className="inline-flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#2D1B13]/70 transition-colors hover:text-[#2D1B13] disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             <Sparkles size={12} />
                             <span>Customize</span>
@@ -259,22 +420,32 @@ export function Menu() {
                   </div>
                 </motion.div>
               );
-            })
-          )}
-        </AnimatePresence>
-      </div>
+            })}
+          </AnimatePresence>
 
-      <DrinkCustomizationModal
-        open={Boolean(customizingProduct)}
-        product={customizingProduct}
-        onClose={() => setCustomizingProduct(null)}
-        onSave={(customization) => {
-          if (!customizingProduct) return;
-          handleCustomAdd(customizingProduct, customization);
-          setCustomizingProduct(null);
-        }}
-        confirmLabel="Add to order"
-      />
+          {filteredItems.length === 0 && (
+            <div className="col-span-full py-20 flex flex-col items-center justify-center text-[#2D1B13]/40">
+              <Search size={48} className="mb-4 opacity-50" strokeWidth={1} />
+              <p style={{ fontFamily: F_BODY, fontStyle: 'italic', fontSize: '1.25rem' }} className="text-[#2D1B13]/40">
+                No items found in this category
+              </p>
+            </div>
+          )}
+        </div>
+
+        <DrinkCustomizationModal
+          open={Boolean(customizingProduct)}
+          product={customizingProduct}
+          onClose={() => setCustomizingProduct(null)}
+          onSave={(customization) => {
+            if (!customizingProduct) return;
+            handleCustomAdd(customizingProduct, customization);
+            setCustomizingProduct(null);
+          }}
+          confirmLabel="Add to cart"
+        />
+      </div>
+      <Footer />
     </div>
   );
 }

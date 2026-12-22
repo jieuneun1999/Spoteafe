@@ -128,7 +128,7 @@ export const normalizeSupplierRequest = (request) => ({
   updatedAt: request.updated_at,
 });
 
-export const createSupplierRequest = async ({ itemName, quantity, unit, supplierEmail, sourceUid }) => {
+export const createSupplierRequest = async ({ itemName, quantity, unit, supplierEmail, sourceUid, requestedAt }) => {
   const supabase = getSupabaseClient();
   const resolvedItem = await resolveInventoryItem(itemName);
   const resolvedItemName = parseResolvedItemName(itemName, resolvedItem);
@@ -142,6 +142,7 @@ export const createSupplierRequest = async ({ itemName, quantity, unit, supplier
     supplier_email: supplierEmail,
     status: 'pending',
     source_uid: sourceUid ?? null,
+    ...(requestedAt ? { created_at: requestedAt } : {}),
   };
 
   const query = sourceUid
@@ -262,10 +263,15 @@ export const updateSupplierRequestStatusWithNotification = async (requestId, sta
     throw new Error('Supplier request not found');
   }
 
+  if (existing.status !== 'pending' && normalizedStatus !== existing.status) {
+    throw new Error('Only pending supplier requests can be updated');
+  }
+
   const { data: updated, error: updateError } = await supabase
     .from('supplier_requests')
     .update({ status: normalizedStatus, updated_at: new Date().toISOString() })
     .eq('id', requestId)
+    .eq('status', 'pending')
     .select()
     .maybeSingle();
 
@@ -532,11 +538,16 @@ export const approveSupplierRequestWithAutomation = async (requestId) => {
     throw new Error('Supplier request not found');
   }
 
+  if (existing.status !== 'pending') {
+    throw new Error('Only pending supplier requests can be approved');
+  }
+
   // Update status
   const { data: updated, error: updateError } = await supabase
     .from('supplier_requests')
     .update({ status: normalizedStatus, updated_at: new Date().toISOString() })
     .eq('id', requestId)
+    .eq('status', 'pending')
     .select()
     .maybeSingle();
 
@@ -603,11 +614,16 @@ export const voidSupplierRequestWithReason = async (requestId, reason = '') => {
     throw new Error('Supplier request not found');
   }
 
+  if (existing.status !== 'pending') {
+    throw new Error('Only pending supplier requests can be voided');
+  }
+
   // Update status
   const { data: updated, error: updateError } = await supabase
     .from('supplier_requests')
     .update({ status: normalizedStatus, updated_at: new Date().toISOString() })
     .eq('id', requestId)
+    .eq('status', 'pending')
     .select()
     .maybeSingle();
 
@@ -651,4 +667,66 @@ export const voidSupplierRequestWithReason = async (requestId, reason = '') => {
   });
 
   return normalizeSupplierRequest(updated);
+};
+
+// Delete a supplier request (used when source email was removed from mailbox).
+// Returns the deleted row normalized, or null if not found.
+export const deleteSupplierRequest = async (requestId) => {
+  const supabase = getSupabaseClient();
+  try {
+    const { data: deleted, error } = await supabase
+      .from('supplier_requests')
+      .delete()
+      .eq('id', requestId)
+      .select()
+      .maybeSingle();
+
+    if (error) {
+      throw error;
+    }
+
+    if (!deleted) return null;
+
+    // Return normalized deleted row for callers that want metadata
+    return normalizeSupplierRequest(deleted);
+  } catch (err) {
+    console.warn('Failed to delete supplier request', requestId, err?.message ?? err);
+    throw err;
+  }
+};
+
+// Check if a source UID was previously deleted/blacklisted via history events
+export const isSourceUidBlacklisted = async (sourceUid) => {
+  if (!sourceUid) return false;
+  const supabase = getSupabaseClient();
+  try {
+    // Fetch recent history events related to supplier requests and inspect metadata for matches.
+    const { data, error } = await supabase
+      .from('system_history_events')
+      .select('id,kind,metadata')
+      .eq('domain', 'inventory')
+      .order('created_at', { ascending: false })
+      .limit(200);
+
+    if (error) {
+      console.warn('Failed to query history events for blacklist check:', error?.message ?? error);
+      return false;
+    }
+
+    if (!data || data.length === 0) return false;
+
+    for (const row of data) {
+      try {
+        const md = row.metadata || {};
+        if (String(md?.sourceUid) === String(sourceUid)) return true;
+      } catch {
+        // ignore malformed metadata
+      }
+    }
+
+    return false;
+  } catch (err) {
+    console.warn('Error checking blacklist for sourceUid', sourceUid, err?.message ?? err);
+    return false;
+  }
 };

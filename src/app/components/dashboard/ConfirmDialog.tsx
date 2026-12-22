@@ -25,7 +25,7 @@ export function ConfirmDialog({
   acknowledgeLabel = 'I understand this action cannot be undone.',
   onCancel,
   onConfirm,
-}: ConfirmDialogProps) {
+}: ConfirmDialogProps): JSX.Element | null {
   const [acknowledged, setAcknowledged] = useState(false);
 
   useEffect(() => {
@@ -100,5 +100,5 @@ export function ConfirmDialog({
       )}
     </AnimatePresence>,
     document.body
-  );
+  ) as JSX.Element;
 }

@@ -1,13 +1,13 @@
 import { useDeferredValue, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Archive, Box, CalendarDays, Clock3, Search, ShoppingBag, Sparkles } from 'lucide-react';
+import { Archive, Box, CalendarDays, Clock3, Search, ShoppingBag, Sparkles, ChevronDown } from 'lucide-react';
 import { useAppStore, type HistoryDomain } from '../../store';
 import { classifyHistoryEvent } from '../../lib/supabaseSync';
 import { Calendar } from '../ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 
 type HistoryTab = 'all' | HistoryDomain;
-type HistoryFilter = 'all' | 'stock_in' | 'deduction' | 'correction' | 'waste' | 'order' | 'receipt' | 'product';
+type HistoryFilter = 'all' | 'stock_in' | 'deduction' | 'correction' | 'waste' | 'order' | 'receipt' | 'product' | 'supplier';
 type InventoryHistorySort = 'newest' | 'oldest';
 
 type InventoryHistoryEvent = {
@@ -60,6 +60,7 @@ const HISTORY_TONES = {
   product: { label: 'Product', ring: 'border-violet-200', badge: 'bg-violet-100 text-violet-800', accent: 'bg-violet-500' },
   order: { label: 'Order', ring: 'border-cyan-200', badge: 'bg-cyan-100 text-cyan-800', accent: 'bg-cyan-500' },
   receipt: { label: 'Receipt', ring: 'border-teal-200', badge: 'bg-teal-100 text-teal-800', accent: 'bg-teal-500' },
+  supplier: { label: 'Supplier', ring: 'border-fuchsia-200', badge: 'bg-fuchsia-100 text-fuchsia-800', accent: 'bg-fuchsia-500' },
 } as const;
 
 const getHistoryTone = (event: TimelineEvent) => {
@@ -138,6 +139,7 @@ export function HistoryView() {
       order: 0,
       receipt: 0,
       product: 0,
+      supplier: 0,
     };
 
     selectedDayAllEvents.forEach((event) => {
@@ -314,6 +316,7 @@ export function HistoryView() {
     { id: 'orders', label: 'Orders' },
     { id: 'inventory', label: 'Inventory' },
     { id: 'products', label: 'Products' },
+    { id: 'supplier', label: 'Supplier' },
   ];
 
   const historyFilters: Array<{ id: HistoryFilter; label: string }> = [
@@ -325,6 +328,7 @@ export function HistoryView() {
     { id: 'order', label: 'Orders' },
     { id: 'receipt', label: 'Receipts' },
     { id: 'product', label: 'Products' },
+    { id: 'supplier', label: 'Supplier' },
   ];
 
   return (
@@ -401,39 +405,53 @@ export function HistoryView() {
         ))}
       </div>
 
-      <div className="mb-4 flex flex-wrap gap-2">
-        {historyFilters.map((filter) => {
-          const active = historyFilter === filter.id;
-          const tone = filter.id === 'stock_in'
-              ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
-              : filter.id === 'deduction'
-                ? 'bg-orange-100 text-orange-800 border-orange-200'
-                : filter.id === 'correction'
-                  ? 'bg-sky-100 text-sky-800 border-sky-200'
-                  : filter.id === 'waste'
-                    ? 'bg-rose-100 text-rose-800 border-rose-200'
-                    : filter.id === 'order'
-                      ? 'bg-cyan-100 text-cyan-800 border-cyan-200'
-                      : filter.id === 'receipt'
-                        ? 'bg-teal-100 text-teal-800 border-teal-200'
-                        : filter.id === 'product'
-                          ? 'bg-violet-100 text-violet-800 border-violet-200'
-                          : 'bg-stone-100 text-stone-800 border-stone-200';
-
-          return (
-            <button
-              key={filter.id}
-              onClick={() => setHistoryFilter(filter.id)}
-              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider transition-colors ${
-                active ? tone : 'bg-white/65 text-[#4D0E13]/60 border-[#D8C4AC]/35 hover:bg-white'
-              }`}
-            >
-              <span className={`h-1.5 w-1.5 rounded-full ${active ? 'bg-current' : 'bg-[#D8C4AC]'}`} />
-              {filter.label}
-              <span className="text-[10px] font-extrabold opacity-70">{historyFilterCounts[filter.id] ?? 0}</span>
+      <div className="mb-4">
+        <Popover>
+          <PopoverTrigger asChild>
+            <button className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-bold uppercase tracking-wider bg-white/70 border border-[#D8C4AC]/40 text-[#4D0E13] hover:bg-white">
+              {historyFilters.find((f) => f.id === historyFilter)?.label ?? 'Filter'}
+              <ChevronDown size={14} />
             </button>
-          );
-        })}
+          </PopoverTrigger>
+
+          <PopoverContent align="start" className="w-56 p-2 border-[#D8C4AC]/35 bg-white/95 backdrop-blur-xl">
+            <div className="flex flex-col gap-2">
+              {historyFilters.map((filter) => {
+                const active = historyFilter === filter.id;
+                const tone = filter.id === 'stock_in'
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : filter.id === 'deduction'
+                    ? 'bg-orange-100 text-orange-800 border-orange-200'
+                    : filter.id === 'correction'
+                      ? 'bg-sky-100 text-sky-800 border-sky-200'
+                      : filter.id === 'waste'
+                        ? 'bg-rose-100 text-rose-800 border-rose-200'
+                        : filter.id === 'order'
+                          ? 'bg-cyan-100 text-cyan-800 border-cyan-200'
+                          : filter.id === 'receipt'
+                            ? 'bg-teal-100 text-teal-800 border-teal-200'
+                            : filter.id === 'product'
+                              ? 'bg-violet-100 text-violet-800 border-violet-200'
+                              : filter.id === 'supplier'
+                                ? 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-200'
+                              : 'bg-stone-100 text-stone-800 border-stone-200';
+
+                return (
+                  <button
+                    key={filter.id}
+                    onClick={() => setHistoryFilter(filter.id)}
+                    className={`w-full text-left px-3 py-2 rounded-md ${active ? tone : 'hover:bg-white'} transition-colors`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12px] font-bold">{filter.label}</span>
+                      <span className="text-xs font-extrabold opacity-70">{historyFilterCounts[filter.id] ?? 0}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </PopoverContent>
+        </Popover>
       </div>
 
       {activeTab === 'inventory' && (
@@ -680,6 +698,55 @@ export function HistoryView() {
                   <p className="text-xs text-[#4D0E13]/60">{event.detail}</p>
                 </motion.div>
               ))
+            )}
+          </div>
+        </div>
+      ) : activeTab === 'supplier' ? (
+        <div className="space-y-3">
+          <div className="rounded-2xl border border-white/70 bg-white/55 backdrop-blur-xl p-4 shadow-sm">
+            <div className="flex items-center gap-2 mb-2">
+              <Sparkles size={16} className="text-[#4D0E13]/70" />
+              <h3 className="font-serif text-lg text-[#4D0E13]">Supplier History for {selectedDateLabel}</h3>
+            </div>
+            <p className="text-xs text-[#4D0E13]/45">Supplier-only events for the selected day.</p>
+          </div>
+
+          <div className="space-y-3 max-h-[44rem] overflow-y-auto pr-1 hide-scrollbar">
+            {selectedDayAllEvents.filter((event) => event.domain === 'supplier').length === 0 ? (
+              <div className="h-52 rounded-2xl border border-dashed border-[#D8C4AC]/45 bg-white/35 flex flex-col items-center justify-center text-center">
+                <Sparkles size={20} className="text-[#4D0E13]/30 mb-2" />
+                <p className="text-[#4D0E13]/45 text-sm font-medium">No supplier events found for this date.</p>
+              </div>
+            ) : (
+              selectedDayAllEvents
+                .filter((event) => event.domain === 'supplier')
+                .map((event, idx) => (
+                  <motion.div
+                    key={event.id}
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: Math.min(idx * 0.01, 0.08), duration: 0.16, ease: 'easeOut' }}
+                    className={`bg-white/60 backdrop-blur-xl border rounded-2xl p-4 shadow-sm ${getHistoryTone(event).ring}`}
+                  >
+                    <div className="flex items-center justify-between gap-3 mb-2">
+                      <div className="flex items-center gap-2">
+                        <Sparkles size={14} className="text-[#4D0E13]/60" />
+                        <h4 className="font-semibold text-[#4D0E13] text-sm">{event.title}</h4>
+                      </div>
+                      <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-bold ${getHistoryTone(event).badge}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${getHistoryTone(event).accent}`} />
+                        {getHistoryTone(event).label}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 mb-2">
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#4D0E13]/45">
+                        <Clock3 size={11} />
+                        {new Date(event.createdAt).toLocaleString()}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#4D0E13]/60">{event.detail}</p>
+                  </motion.div>
+                ))
             )}
           </div>
         </div>

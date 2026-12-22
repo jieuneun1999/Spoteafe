@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from 'react';
 import { motion } from 'framer-motion';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, LineChart, Line } from 'recharts';
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from '../ui/chart';
 import { useAppStore } from '../../store';
 import { DRINK_ADD_ONS, type Unit } from '../../store';
@@ -302,7 +302,31 @@ export function AnalyticsView() {
   const displayStockUsage = stockUsage.some((item) => item.avgDailyUsage > 0) ? stockUsage : fallbackStockUsage;
 
   const selectedDayBestSellers = displaySelectedDayAnalytics.bestSellers ?? [];
-  const maxSold = Math.max(...selectedDayBestSellers.map((item) => item.quantitySold), 1);
+  const allTimeBestSellers = useMemo(() => {
+    const bucket = new Map<string, { productName: string; quantitySold: number; totalRevenue: number }>();
+    orders
+      .filter((order) => order.status === 'completed')
+      .forEach((order) => {
+        order.items.forEach((item) => {
+          const current = bucket.get(item.id) ?? { productName: item.name, quantitySold: 0, totalRevenue: 0 };
+          current.quantitySold += item.quantity;
+          current.totalRevenue += item.price * item.quantity;
+          bucket.set(item.id, current);
+        });
+      });
+
+    return Array.from(bucket.entries())
+      .map(([productId, data]) => ({
+        productId,
+        productName: data.productName,
+        quantitySold: data.quantitySold,
+        totalRevenue: roundTo2(data.totalRevenue),
+      }))
+      .sort((a, b) => b.quantitySold - a.quantitySold || b.totalRevenue - a.totalRevenue)
+      .slice(0, 7);
+  }, [orders]);
+
+  const maxSold = Math.max(...allTimeBestSellers.map((item) => item.quantitySold), 1);
   const revenueChartData = displaySelectedDayAnalytics.revenueByHour ?? [];
   const salesTrendChartData = displayDailySalesTrend.map((item) => ({
     label: item.date,
@@ -488,12 +512,12 @@ export function AnalyticsView() {
               transition={{ delay: 0.4, duration: 0.5 }}
               className="bg-white/60 backdrop-blur-xl border border-white/60 shadow-[0_4px_20px_rgba(77,14,19,0.03)] p-5 rounded-[1.65rem] flex flex-col h-[360px] overflow-hidden"
             >
-              <h3 className="text-xl font-serif text-[#4D0E13] font-medium mb-1">Best Sellers</h3>
-              <p className="text-xs text-[#4D0E13]/45 mb-4">Top products by units sold for {selectedDayLabel}</p>
+              <h3 className="text-xl font-serif text-[#4D0E13] font-medium mb-1">Best Sellers of All Time</h3>
+              <p className="text-xs text-[#4D0E13]/45 mb-4">Top products by units sold across all completed orders.</p>
 
               <div className="flex flex-col flex-1 gap-5 overflow-y-auto pr-2">
-                {selectedDayBestSellers.length > 0 ? (
-                  selectedDayBestSellers.map((item, idx) => (
+                {allTimeBestSellers.length > 0 ? (
+                  allTimeBestSellers.map((item, idx) => (
                     <div key={`best-seller-${item.productId}`} className="flex items-center gap-4">
                       <div className="flex-1 flex flex-col gap-1.5">
                         <div className="flex justify-between items-center">
@@ -533,8 +557,8 @@ export function AnalyticsView() {
 
               <div className="flex-1 w-full relative">
                 {salesTrendChartData.length > 0 ? (
-                  <ChartContainer id="sales-trend-bar-chart" config={chartConfig} className="w-full h-full min-h-[300px]">
-                    <BarChart data={salesTrendChartData} margin={{ top: 10, right: 20, left: -10, bottom: 24 }}>
+                  <ChartContainer id="sales-trend-line-chart" config={chartConfig} className="w-full h-full min-h-[300px]">
+                    <LineChart data={salesTrendChartData} margin={{ top: 10, right: 20, left: -10, bottom: 24 }}>
                       <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#D8C4AC" strokeOpacity={0.4} />
                       <XAxis
                         dataKey="label"
@@ -550,8 +574,15 @@ export function AnalyticsView() {
                         tickFormatter={(val) => `₱${val}`}
                       />
                       <ChartTooltip cursor={false} content={<ChartTooltipContent />} />
-                      <Bar dataKey="revenue" fill="var(--color-value)" radius={[10, 10, 0, 0]} maxBarSize={38} />
-                    </BarChart>
+                      <Line
+                        type="monotone"
+                        dataKey="revenue"
+                        stroke="var(--color-value)"
+                        strokeWidth={3}
+                        dot={{ r: 3, fill: 'var(--color-value)' }}
+                        activeDot={{ r: 5 }}
+                      />
+                    </LineChart>
                   </ChartContainer>
                 ) : (
                   <div className="w-full h-full flex items-center justify-center text-[#4D0E13]/40">No data available</div>

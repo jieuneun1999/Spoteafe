@@ -4,14 +4,7 @@ import { CheckCircle2, Inbox, Mail, Search, Ban, Clock3, RefreshCcw, Plus, Trash
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../ui/dialog';
 import { toast } from 'sonner';
 import { useAppStore, type SupplierContact, type SupplierRequest, type SupplierRequestStatus } from '../../store';
-import { bootstrapSupabaseDemo } from '../../lib/supabaseSync';
-
-const STATUS_OPTIONS: Array<{ value: 'all' | SupplierRequestStatus; label: string }> = [
-  { value: 'all', label: 'All' },
-  { value: 'pending', label: 'Pending' },
-  { value: 'approved', label: 'Approved' },
-  { value: 'void', label: 'Void' },
-];
+import { bootstrapSupabaseDemo, fetchSupplierSnapshot, fetchSupplierDataFromBackend } from '../../lib/supabaseSync';
 
 const STATUS_STYLES: Record<SupplierRequestStatus, { chip: string; dot: string; label: string }> = {
   pending: { chip: 'bg-amber-100 text-amber-800 border-amber-200', dot: 'bg-amber-500', label: 'Pending' },
@@ -49,7 +42,6 @@ export function SupplierView() {
   const toggleSupplierContactActive = useAppStore((state) => state.toggleSupplierContactActive);
   const deleteSupplierContact = useAppStore((state) => state.deleteSupplierContact);
   const updateSupplierRequestStatus = useAppStore((state) => state.updateSupplierRequestStatus);
-  const [statusFilter, setStatusFilter] = useState<'all' | SupplierRequestStatus>('pending');
   const [searchQuery, setSearchQuery] = useState('');
   const [supplierEmail, setSupplierEmail] = useState('');
   const [supplierDisplayName, setSupplierDisplayName] = useState('');
@@ -57,17 +49,19 @@ export function SupplierView() {
   const [supplierActive, setSupplierActive] = useState(true);
   const [confirming, setConfirming] = useState<{ id: string; action: 'approved' | 'void' } | null>(null);
 
+  const pendingRequests = useMemo(
+    () => supplierRequests.filter((request) => request.status === 'pending'),
+    [supplierRequests]
+  );
+
   const summary = useMemo(() => {
-    const pending = supplierRequests.filter((request) => request.status === 'pending').length;
-    const approved = supplierRequests.filter((request) => request.status === 'approved').length;
-    const voided = supplierRequests.filter((request) => request.status === 'void').length;
-    return { total: supplierRequests.length, pending, approved, voided };
-  }, [supplierRequests]);
+    const pending = pendingRequests.length;
+    return { total: pending, pending };
+  }, [pendingRequests]);
 
   const filteredRequests = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    return [...supplierRequests]
-      .filter((request) => statusFilter === 'all' ? true : request.status === statusFilter)
+    return [...pendingRequests]
       .filter((request) => {
         if (!query) return true;
         return (
@@ -76,8 +70,8 @@ export function SupplierView() {
           String(request.quantity).includes(query)
         );
       })
-      .sort((a, b) => b.createdAt - a.createdAt);
-  }, [supplierRequests, searchQuery, statusFilter]);
+        .sort((a, b) => b.createdAt - a.createdAt);
+      }, [pendingRequests, searchQuery]);
 
   const sortedContacts = useMemo(
     () => [...supplierContacts].sort((a, b) => Number(b.active) - Number(a.active) || b.createdAt - a.createdAt),
@@ -90,11 +84,32 @@ export function SupplierView() {
   }), [supplierContacts]);
 
   useEffect(() => {
-    if (supplierRequests.length > 0) return;
-
     let active = true;
     void (async () => {
-      const snapshot = await bootstrapSupabaseDemo().catch(() => null);
+      console.log('[SupplierView] Initial load: fetching supplier data...');
+      
+      // Try backend first (avoids RLS 403 errors)
+      let snapshot = await fetchSupplierDataFromBackend().catch((err) => {
+        console.error('[SupplierView] fetchSupplierDataFromBackend failed:', err);
+        return null;
+      });
+      
+      // Fall back to Supabase if backend unavailable
+      if (!snapshot) {
+        console.log('[SupplierView] Backend unavailable, trying Supabase bootstrap...');
+        const bootstrapSnapshot = await bootstrapSupabaseDemo().catch((err) => {
+          console.error('[SupplierView] bootstrapSupabaseDemo failed:', err);
+          return null;
+        });
+        snapshot = bootstrapSnapshot
+          ? { supplierRequests: bootstrapSnapshot.supplierRequests, supplierContacts: bootstrapSnapshot.supplierContacts }
+          : await fetchSupplierSnapshot().catch((err) => {
+            console.error('[SupplierView] fetchSupplierSnapshot fallback failed:', err);
+            return null;
+          });
+      }
+      
+      console.log('[SupplierView] Using snapshot:', snapshot ? `${snapshot.supplierRequests.length} requests, ${snapshot.supplierContacts.length} contacts` : 'null');
       if (!active || !snapshot) return;
 
       hydrateRemoteData(
@@ -115,7 +130,16 @@ export function SupplierView() {
     let active = true;
 
     const syncNow = async () => {
-      const snapshot = await bootstrapSupabaseDemo().catch(() => null);
+      // Try backend first, then fall back to Supabase
+      let snapshot = await fetchSupplierDataFromBackend().catch(() => null);
+      
+      if (!snapshot) {
+        const bootstrapSnapshot = await bootstrapSupabaseDemo().catch(() => null);
+        snapshot = bootstrapSnapshot
+          ? { supplierRequests: bootstrapSnapshot.supplierRequests, supplierContacts: bootstrapSnapshot.supplierContacts }
+          : await fetchSupplierSnapshot().catch(() => null);
+      }
+      
       if (!active || !snapshot) return;
 
       hydrateRemoteData(
@@ -130,7 +154,7 @@ export function SupplierView() {
     void syncNow();
     const timer = window.setInterval(() => {
       void syncNow();
-    }, 15000);
+    }, 5000);
 
     return () => {
       active = false;
@@ -138,10 +162,19 @@ export function SupplierView() {
     };
   }, [hydrateRemoteData]);
 
-  const adminApi = import.meta.env.VITE_ADMIN_API_URL?.replace(/\/$/, '');
+  const adminApi = (import.meta as any).env.VITE_ADMIN_API_URL?.replace(/\/$/, '');
 
   const refreshSupplierSnapshot = useCallback(async () => {
-    const snapshot = await bootstrapSupabaseDemo().catch(() => null);
+    // Try backend first, then fall back to Supabase
+    let snapshot = await fetchSupplierDataFromBackend().catch(() => null);
+    
+    if (!snapshot) {
+      const bootstrapSnapshot = await bootstrapSupabaseDemo().catch(() => null);
+      snapshot = bootstrapSnapshot
+        ? { supplierRequests: bootstrapSnapshot.supplierRequests, supplierContacts: bootstrapSnapshot.supplierContacts }
+        : await fetchSupplierSnapshot().catch(() => null);
+    }
+    
     if (!snapshot) return;
 
     hydrateRemoteData(
@@ -218,8 +251,11 @@ export function SupplierView() {
 
           // Refresh snapshot from Supabase to ensure store is authoritative
           const snapshot = await bootstrapSupabaseDemo().catch(() => null);
-          if (snapshot) {
-            hydrateRemoteData({ supplierContacts: snapshot.supplierContacts }, { source: 'manual' });
+          const supplierSnapshot = snapshot
+            ? { supplierContacts: snapshot.supplierContacts }
+            : await fetchSupplierSnapshot().catch(() => null);
+          if (supplierSnapshot) {
+            hydrateRemoteData({ supplierContacts: supplierSnapshot.supplierContacts }, { source: 'manual' });
             toast.success('Supplier email saved and synced.');
           } else {
             // Fallback to local update
@@ -248,37 +284,29 @@ export function SupplierView() {
   };
 
   return (
-    <div className="w-full flex flex-col gap-6 h-full">
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+    <div className="w-full flex flex-col gap-4 sm:gap-5 md:gap-6 h-full px-2 sm:px-4 md:px-0">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 lg:gap-4">
         <div>
-          <div className="inline-flex items-center gap-2 rounded-full border border-[#D8C4AC]/40 bg-white/60 px-3 py-1.5 text-xs font-bold uppercase tracking-[0.18em] text-[#4D0E13]/65">
-            <Inbox size={14} /> Supplier Dashboard
+          <div className="inline-flex items-center gap-2 rounded-full border border-[#D8C4AC]/40 bg-white/60 px-2.5 sm:px-3 py-1.5 text-[10px] sm:text-xs font-bold uppercase tracking-[0.18em] text-[#4D0E13]/65">
+            <Inbox size={13} /> Supplier Dashboard
           </div>
-          <h2 className="mt-3 text-3xl md:text-4xl font-serif text-[#4D0E13] tracking-tight">Supplier Requests</h2>
-          <p className="mt-1 text-sm font-medium text-[#4D0E13]/60 max-w-2xl">
+          <h2 className="mt-3 text-2xl sm:text-3xl md:text-4xl font-serif text-[#4D0E13] tracking-tight">Supplier Requests</h2>
+          <p className="mt-1 text-xs sm:text-sm font-medium text-[#4D0E13]/60 max-w-2xl">
             Incoming supplier emails are parsed by the backend and stored as pending requests here. Change the status to approved, pending, or void and it will sync to Supabase.
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-3">
-          <div className="rounded-2xl border border-white/60 bg-white/55 backdrop-blur-md px-4 py-3 shadow-sm min-w-[140px]">
-            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#4D0E13]/45">Pending</p>
-            <p className="mt-1 text-2xl font-serif text-[#4D0E13]">{summary.pending}</p>
-          </div>
-          <div className="rounded-2xl border border-white/60 bg-white/55 backdrop-blur-md px-4 py-3 shadow-sm min-w-[140px]">
-            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#4D0E13]/45">Approved</p>
-            <p className="mt-1 text-2xl font-serif text-[#4D0E13]">{summary.approved}</p>
-          </div>
-          <div className="rounded-2xl border border-white/60 bg-white/55 backdrop-blur-md px-4 py-3 shadow-sm min-w-[140px]">
-            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#4D0E13]/45">Void</p>
-            <p className="mt-1 text-2xl font-serif text-[#4D0E13]">{summary.voided}</p>
+        <div className="flex flex-wrap gap-2 sm:gap-3">
+          <div className="rounded-2xl border border-white/60 bg-white/55 backdrop-blur-md px-3 sm:px-4 py-2 sm:py-3 shadow-sm min-w-max">
+            <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.18em] text-[#4D0E13]/45">Pending</p>
+            <p className="mt-1 text-xl sm:text-2xl font-serif text-[#4D0E13]">{summary.pending}</p>
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto] gap-3 items-center">
-        <div className="flex items-center gap-2 bg-white/55 border border-[#D8C4AC]/35 rounded-2xl px-3.5 py-3 backdrop-blur-md shadow-sm">
-          <Search size={16} className="text-[#4D0E13]/55" />
+      <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 sm:gap-3 items-center">
+        <div className="flex items-center gap-2 bg-white/55 border border-[#D8C4AC]/35 rounded-2xl px-3 sm:px-3.5 py-2 sm:py-3 backdrop-blur-md shadow-sm">
+          <Search size={15} className="text-[#4D0E13]/55 shrink-0" />
           <input
             type="text"
             placeholder="Search item, supplier email, or quantity"
@@ -288,41 +316,25 @@ export function SupplierView() {
           />
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          {STATUS_OPTIONS.map((option) => {
-            const active = statusFilter === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                onClick={() => setStatusFilter(option.value)}
-                className={`rounded-full px-4 py-2 text-xs font-bold uppercase tracking-[0.16em] transition-colors border ${
-                  active
-                    ? 'bg-[#4D0E13] text-[#EEE4DA] border-[#4D0E13] shadow-sm'
-                    : 'bg-white/55 text-[#4D0E13]/70 border-[#D8C4AC]/35 hover:bg-white/80'
-                }`}
-              >
-                {option.label}
-              </button>
-            );
-          })}
+        <div className="rounded-full px-3 sm:px-4 py-2 text-xs font-bold uppercase tracking-[0.16em] border bg-amber-50 text-amber-800 border-amber-200 whitespace-nowrap">
+          Pending only
         </div>
       </div>
 
       <div className="rounded-[1.5rem] border border-white/60 bg-white/50 backdrop-blur-xl shadow-[0_14px_34px_rgba(77,14,19,0.08)] overflow-hidden">
-        <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-4 border-b border-[#D8C4AC]/25 bg-white/45">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-4 sm:px-6 py-3 sm:py-4 border-b border-[#D8C4AC]/25 bg-white/45">
           <div>
-            <h3 className="font-serif text-xl text-[#4D0E13]">Request Queue</h3>
+            <h3 className="font-serif text-lg sm:text-xl text-[#4D0E13]">Request Queue</h3>
             <p className="text-xs sm:text-sm text-[#4D0E13]/55 font-medium">
-              {summary.total} request{summary.total === 1 ? '' : 's'} in the system
+              {summary.total} pending request{summary.total === 1 ? '' : 's'} in queue
             </p>
           </div>
-          <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-[0.16em] text-[#4D0E13]/55">
-            <Clock3 size={14} /> Auto-polls every 10s
+          <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-[0.16em] text-[#4D0E13]/55 whitespace-nowrap">
+            <Clock3 size={13} /> Auto-polls every 10s
           </div>
         </div>
 
-        <div className="p-4 sm:p-6">
+        <div className="p-3 sm:p-4 md:p-6">
           <AnimatePresence mode="popLayout">
             {filteredRequests.length > 0 ? (
               <div className="w-full">
@@ -337,68 +349,67 @@ export function SupplierView() {
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: -6 }}
                         transition={{ duration: 0.14 }}
-                        className="px-2 py-2.5 sm:px-3"
+                        className="px-2 py-3 sm:px-3 sm:py-2.5"
                       >
-                        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_auto] gap-2.5 items-start">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-end gap-x-2 gap-y-1.5">
-                              <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] ${tone.chip}`}>
-                                <span className={`h-1.5 w-1.5 rounded-full ${tone.dot}`} />
-                                {tone.label}
-                              </span>
-                              <span className="text-[22px] sm:text-[24px] font-serif font-bold tracking-tight text-[#3B1014] tabular-nums leading-none">
-                                {request.quantity}
-                                <span className="ml-1 text-[12px] sm:text-[13px] font-bold uppercase tracking-[0.06em] text-[#4D0E13]/75">{request.unit ?? ''}</span>
-                              </span>
-                              <span className="text-[18px] sm:text-[20px] font-semibold text-[#2b1a18] font-serif break-words leading-none">
-                                {request.inventoryItemName ?? request.itemName}
-                              </span>
-                              <span className="inline-flex items-center rounded-full border border-[#E6D8CB] bg-[#FCF8F3] px-2 py-0.5 text-[10px] uppercase tracking-[0.12em] text-[#4D0E13]/55 font-semibold">
-                                {formatDate(request.createdAt)}
-                              </span>
-                            </div>
-
-                            <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-1.5 sm:gap-x-3 text-xs text-[#4D0E13]/65">
-                              <p className="truncate">
-                                Supplier: <span className="font-medium">{request.supplierEmail}</span>
-                              </p>
-                              <p className="sm:text-right">
-                                Linked: <span className="font-medium">{request.inventoryItemName ?? request.itemName}</span>
-                              </p>
-                            </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-[150px_minmax(0,1fr)_110px_140px_120px] xl:grid-cols-[200px_minmax(0,1fr)_140px_180px_140px] gap-2 sm:gap-2.5 items-start sm:items-center">
+                          {/* Status */}
+                          <div className="flex items-center gap-2">
+                            <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.14em] ${tone.chip}`}>
+                              <span className={`h-1.5 w-1.5 rounded-full ${tone.dot}`} />
+                              <span className="hidden sm:inline">{tone.label}</span>
+                              <span className="sm:hidden">{tone.label.slice(0, 3)}</span>
+                            </span>
                           </div>
 
-                          <div className="flex flex-wrap gap-1.5 xl:justify-end xl:self-center">
-                            <button
-                              type="button"
-                              onClick={() => { void handleStatusChange(request, 'pending'); }}
-                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold tracking-[0.08em] ${
-                                request.status === 'pending' ? 'bg-amber-100 text-amber-800 border-amber-200' : 'bg-white text-[#4D0E13]/85 border-[#D8C4AC]/45 hover:bg-[#FBF7F2]'
-                              }`}
-                            >
-                              <RefreshCcw size={13} /> Pending
-                            </button>
+                          {/* Product name */}
+                          <div className="min-w-0 sm:col-span-1 md:col-span-1">
+                            <div className="flex items-center gap-2 sm:gap-3">
+                              <h4 className="text-sm sm:text-base md:text-[18px] lg:text-[20px] font-serif font-semibold text-[#2b1a18] truncate">
+                                {request.inventoryItemName ?? request.itemName}
+                              </h4>
+                            </div>
+                            <p className="mt-0.5 sm:mt-1 text-[10px] sm:text-xs text-[#4D0E13]/65 truncate">
+                              <span className="font-medium">{request.supplierEmail}</span>
+                            </p>
+                          </div>
+
+                          {/* Quantity + unit */}
+                          <div className="flex items-center justify-start gap-1.5 sm:gap-2">
+                            <div className="text-base sm:text-lg md:text-[20px] font-serif font-bold text-[#3B1014] tabular-nums">
+                              {request.quantity}
+                            </div>
+                            <div className="text-[11px] sm:text-sm font-bold uppercase text-[#4D0E13]/75">{request.unit ?? ''}</div>
+                          </div>
+
+                          {/* Date - hidden on small screens, shown on md+ */}
+                          <div className="hidden md:block text-[11px] md:text-sm text-[#4D0E13]/65">
+                            <div className="hidden lg:block">{formatDate(request.createdAt)}</div>
+                            <div className="lg:hidden text-[10px]">{new Date(request.createdAt).toLocaleDateString('en-PH', { month: 'short', day: 'numeric' })}</div>
+                          </div>
+
+                          {/* Actions */}
+                          <div className="flex items-center justify-start sm:justify-end gap-1 sm:gap-2 col-span-1 sm:col-span-2 md:col-span-1">
                             <button
                               type="button"
                               onClick={() => setConfirming({ id: request.id, action: 'approved' })}
-                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold tracking-[0.08em] ${
+                              className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-0.5 sm:gap-1 rounded-full border px-2 sm:px-3 py-1.5 text-[9px] sm:text-[10px] lg:text-[11px] font-bold tracking-[0.08em] ${
                                 request.status === 'approved'
                                   ? 'bg-emerald-600 text-white border-emerald-600'
                                   : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
                               }`}
                             >
-                              <CheckCircle2 size={13} /> Approve
+                              <CheckCircle2 size={12} className="hidden sm:inline" /> <span className="hidden sm:inline">Approve</span><span className="sm:hidden">✓</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirming({ id: request.id, action: 'void' })}
-                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold tracking-[0.08em] ${
+                              className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-0.5 sm:gap-1 rounded-full border px-2 sm:px-3 py-1.5 text-[9px] sm:text-[10px] lg:text-[11px] font-bold tracking-[0.08em] ${
                                 request.status === 'void'
                                   ? 'bg-rose-600 text-white border-rose-600'
                                   : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
                               }`}
                             >
-                              <Ban size={13} /> Void
+                              <Ban size={12} className="hidden sm:inline" /> <span className="hidden sm:inline">Void</span><span className="sm:hidden">✕</span>
                             </button>
                           </div>
                         </div>
@@ -414,7 +425,7 @@ export function SupplierView() {
                 </div>
                 <h4 className="font-serif text-2xl text-[#4D0E13]">No supplier requests found</h4>
                 <p className="mx-auto mt-2 max-w-md text-sm text-[#4D0E13]/55 font-medium">
-                  New Gmail requests will appear here as pending once the backend listener picks them up.
+                  This queue shows pending requests only. Approved and void requests are moved to History under the Supplier section.
                 </p>
               </div>
             )}
@@ -423,50 +434,58 @@ export function SupplierView() {
       </div>
 
       <div className="rounded-[1.5rem] border border-white/60 bg-white/50 backdrop-blur-xl shadow-[0_14px_34px_rgba(77,14,19,0.08)] overflow-hidden">
-        <div className="flex flex-col gap-4 px-4 sm:px-6 py-4 border-b border-[#D8C4AC]/25 bg-white/45">
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
+        <div className="flex flex-col gap-3 sm:gap-4 px-4 sm:px-6 py-3 sm:py-4 border-b border-[#D8C4AC]/25 bg-white/45">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-3">
             <div>
-              <h3 className="font-serif text-xl text-[#4D0E13]">Supplier Email Registry</h3>
-              <p className="text-xs sm:text-sm text-[#4D0E13]/55 font-medium max-w-2xl">
+              <h3 className="font-serif text-lg sm:text-xl text-[#4D0E13]">Supplier Email Registry</h3>
+              <p className="mt-1 text-xs sm:text-sm text-[#4D0E13]/55 font-medium max-w-2xl">
                 Add supplier inboxes here. The backend listener reads this list from Supabase, so any active address will start producing pending requests without editing env files.
               </p>
             </div>
-            <div className="flex flex-wrap gap-3 text-xs font-bold uppercase tracking-[0.16em] text-[#4D0E13]/55">
-              <span className="rounded-full border border-[#D8C4AC]/35 bg-white/70 px-3 py-2">{contactSummary.active} active</span>
-              <span className="rounded-full border border-[#D8C4AC]/35 bg-white/70 px-3 py-2">{contactSummary.total} total</span>
+            <div className="flex flex-wrap gap-2 sm:gap-3 text-xs font-bold uppercase tracking-[0.16em] text-[#4D0E13]/55 whitespace-nowrap">
+              <span className="rounded-full border border-[#D8C4AC]/35 bg-white/70 px-2 sm:px-3 py-1.5 sm:py-2">{contactSummary.active} active</span>
+              <span className="rounded-full border border-[#D8C4AC]/35 bg-white/70 px-2 sm:px-3 py-1.5 sm:py-2">{contactSummary.total} total</span>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 xl:grid-cols-[1.1fr_1fr_1fr_auto] gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-[1.1fr_1fr_1fr_auto] gap-3 items-end">
             <input
               type="email"
               value={supplierEmail}
               onChange={(e) => setSupplierEmail(e.target.value)}
               placeholder="supplier@example.com"
-              className="rounded-2xl border border-[#D8C4AC]/35 bg-white/80 px-4 py-3 text-sm text-[#4D0E13] placeholder:text-[#4D0E13]/35 outline-none"
+              className="rounded-2xl border border-[#D8C4AC]/35 bg-white/80 px-4 py-2.5 sm:py-3 text-sm text-[#4D0E13] placeholder:text-[#4D0E13]/35 outline-none"
             />
             <input
               type="text"
               value={supplierDisplayName}
               onChange={(e) => setSupplierDisplayName(e.target.value)}
               placeholder="Supplier name"
-              className="rounded-2xl border border-[#D8C4AC]/35 bg-white/80 px-4 py-3 text-sm text-[#4D0E13] placeholder:text-[#4D0E13]/35 outline-none"
+              className="rounded-2xl border border-[#D8C4AC]/35 bg-white/80 px-4 py-2.5 sm:py-3 text-sm text-[#4D0E13] placeholder:text-[#4D0E13]/35 outline-none"
             />
             <input
               type="text"
               value={supplierNotes}
               onChange={(e) => setSupplierNotes(e.target.value)}
               placeholder="Notes or branch"
-              className="rounded-2xl border border-[#D8C4AC]/35 bg-white/80 px-4 py-3 text-sm text-[#4D0E13] placeholder:text-[#4D0E13]/35 outline-none"
+              className="hidden md:block rounded-2xl border border-[#D8C4AC]/35 bg-white/80 px-4 py-3 text-sm text-[#4D0E13] placeholder:text-[#4D0E13]/35 outline-none"
             />
             <button
               type="button"
               onClick={handleAddSupplierContact}
-              className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#4D0E13] px-4 py-3 text-sm font-bold text-[#EEE4DA] shadow-sm transition-colors hover:bg-[#3f0c10]"
+              className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#4D0E13] px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-[#EEE4DA] shadow-sm transition-colors hover:bg-[#3f0c10]"
             >
-              <Plus size={16} /> Save Email
+              <Plus size={16} /> <span className="hidden sm:inline">Save Email</span><span className="sm:hidden">Save</span>
             </button>
           </div>
+          {/* Notes field for mobile */}
+          <input
+            type="text"
+            value={supplierNotes}
+            onChange={(e) => setSupplierNotes(e.target.value)}
+            placeholder="Notes or branch"
+            className="md:hidden rounded-2xl border border-[#D8C4AC]/35 bg-white/80 px-4 py-2.5 text-sm text-[#4D0E13] placeholder:text-[#4D0E13]/35 outline-none"
+          />
 
           <p className="text-xs text-[#4D0E13]/55 font-medium">
             Only active emails in this registry are allowed to send Restock Approval requests.
@@ -483,15 +502,15 @@ export function SupplierView() {
           </label>
         </div>
 
-        <div className="p-4 sm:p-6">
+        <div className="p-3 sm:p-4 md:p-6">
           {sortedContacts.length > 0 ? (
             <ul className="divide-y divide-[#EFE7DF] rounded-2xl border border-[#E7D9CC]/70 bg-white/80 overflow-hidden">
               {sortedContacts.map((contact) => (
-                <li key={contact.id} className="px-3.5 py-3 sm:px-4">
-                  <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto] gap-2.5 items-start">
+                <li key={contact.id} className="px-3 sm:px-4 py-3 sm:py-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-2.5 sm:gap-3 items-start">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.16em] ${contact.active ? 'bg-emerald-100 text-emerald-800 border-emerald-200' : 'bg-rose-100 text-rose-800 border-rose-200'}`}>
+                        <span className={`inline-flex items-center gap-1 rounded-full border px-2 sm:px-2.5 py-1 text-[9px] sm:text-[10px] font-bold uppercase tracking-[0.16em] ${contact.active ? 'bg-emerald-100 text-emerald-800 border-emerald-200' : 'bg-rose-100 text-rose-800 border-rose-200'}`}>
                           <span className={`h-1.5 w-1.5 rounded-full ${contact.active ? 'bg-emerald-500' : 'bg-rose-500'}`} />
                           {contact.active ? 'Active' : 'Disabled'}
                         </span>
@@ -500,32 +519,33 @@ export function SupplierView() {
                         </span>
                       </div>
 
-                      <p className="mt-1 flex items-center gap-2 text-sm text-[#4D0E13]/65 break-all">
-                        <Mail size={14} className="shrink-0" />
+                      <p className="mt-1 sm:mt-1.5 flex items-start sm:items-center gap-2 text-xs sm:text-sm text-[#4D0E13]/65 break-all">
+                        <Mail size={13} className="shrink-0 mt-0.5 sm:mt-0" />
                         <span>{contact.email}</span>
                       </p>
-                      {contact.notes ? <p className="mt-0.5 text-xs text-[#4D0E13]/45 font-medium truncate">{contact.notes}</p> : null}
+                      {contact.notes ? <p className="mt-0.5 sm:mt-1 text-[11px] sm:text-xs text-[#4D0E13]/45 font-medium truncate">{contact.notes}</p> : null}
                     </div>
 
-                    <div className="flex items-center gap-1.5 lg:justify-end">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:flex-col sm:items-end sm:justify-end">
                       <button
                         type="button"
                         onClick={() => handleToggleContact(contact)}
-                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-[0.14em] transition-colors ${
+                        className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1 rounded-full border px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-bold uppercase tracking-[0.14em] transition-colors ${
                           contact.active
                             ? 'bg-amber-100 text-amber-800 border-amber-200'
                             : 'bg-white text-[#4D0E13] border-[#D8C4AC]/40 hover:bg-[#FBF7F2]'
                         }`}
                       >
-                        {contact.active ? <Ban size={13} /> : <CheckCircle2 size={13} />}
-                        {contact.active ? 'Disable' : 'Enable'}
+                        {contact.active ? <Ban size={12} className="hidden sm:inline" /> : <CheckCircle2 size={12} className="hidden sm:inline" />}
+                        <span className="hidden sm:inline">{contact.active ? 'Disable' : 'Enable'}</span>
+                        <span className="sm:hidden">{contact.active ? 'Off' : 'On'}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDeleteContact(contact)}
-                        className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 text-[11px] font-bold uppercase tracking-[0.14em] transition-colors bg-white text-[#4D0E13] border-[#D8C4AC]/40 hover:bg-[#FBF7F2]"
+                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1 rounded-full border px-2 sm:px-2.5 py-1.5 text-[10px] sm:text-[11px] font-bold uppercase tracking-[0.14em] transition-colors bg-white text-[#4D0E13] border-[#D8C4AC]/40 hover:bg-[#FBF7F2]"
                       >
-                        <Trash2 size={13} /> Remove
+                        <Trash2 size={12} className="hidden sm:inline" /> <span className="hidden sm:inline">Remove</span><span className="sm:hidden">Del</span>
                       </button>
                     </div>
                   </div>
